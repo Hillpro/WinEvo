@@ -137,9 +137,9 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
             // connection, but not during the warning dialog above: closing the
             // window asks for confirmation in a dialog, and WinUI shows one
             // dialog at a time.
-            var response = await _executions.RunAsync(Item.Id, parameterValues, async () =>
+            var response = await _executions.RunAsync(Item.Id, parameterValues, Item.RequiresElevation, async execution =>
             {
-                var client = await ResolveClientAsync(ct).ConfigureAwait(false);
+                var client = await ResolveClientAsync(execution, ct).ConfigureAwait(false);
                 await _dispatcher.RunOnUiAsync(() => Status = Text("Status_Running")).ConfigureAwait(false);
                 return await client.ExecuteAsync(Item.Id, parameterValues, ct).ConfigureAwait(false);
             }).ConfigureAwait(false);
@@ -233,18 +233,28 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
     }
 
     /// <summary>
-    /// Returns the agent client to use for this execution, prompting for UAC
-    /// elevation when the selected action requires it. Throws
+    /// Returns the agent client to use for <paramref name="execution"/>,
+    /// prompting for UAC elevation when the selected action requires it, once
+    /// the executions that restarting the agent would stop have ended. Throws
     /// <see cref="RequestNotSentException"/> when the user cancels UAC or no
     /// agent is reachable.
     /// </summary>
-    private async Task<IAgentClient> ResolveClientAsync(CancellationToken ct)
+    private async Task<IAgentClient> ResolveClientAsync(RunningExecution execution, CancellationToken ct)
     {
         if (Item.RequiresElevation && !_agentLauncher.IsElevated)
         {
+            var othersEnded = _executions.WaitForOthersBeforeElevatingAsync(execution, ct);
+            if (!othersEnded.IsCompleted)
+            {
+                await _dispatcher.RunOnUiAsync(() => Status = Text("Status_WaitingForAnotherAction")).ConfigureAwait(false);
+                await othersEnded.ConfigureAwait(false);
+            }
+
             await _dispatcher.RunOnUiAsync(() => Status = Text("Status_WaitingForElevation")).ConfigureAwait(false);
             try
             {
+                // Returns at once when an execution that waited before this
+                // one has elevated the agent in the meantime.
                 return await _agentLauncher.EnsureElevatedAsync(ct).ConfigureAwait(false);
             }
             catch (ElevationCancelledException ex)

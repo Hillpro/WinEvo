@@ -11,6 +11,9 @@ namespace WinEvo.Shell.Core.Services;
 /// selected one. An execution is listed through everything it waits for
 /// before the agent answers: the elevation prompt, the agent connection, and
 /// the pipe while another execution holds it. For the user, it has started.
+/// Restarting the agent elevated would stop every execution it is running,
+/// so an execution that needs it waits for them first
+/// (<see cref="WaitForOthersBeforeElevatingAsync"/>).
 /// </summary>
 public sealed class ExecutionTracker
 {
@@ -45,20 +48,22 @@ public sealed class ExecutionTracker
 
     /// <summary>
     /// Lists an execution of <paramref name="actionId"/> asked to run with
-    /// <paramref name="parameterValues"/>, runs <paramref name="execute"/>,
-    /// and keeps the execution listed until it returns or throws.
+    /// <paramref name="parameterValues"/>, runs <paramref name="execute"/>
+    /// with it, and keeps the execution listed until it returns or throws.
     /// </summary>
+    /// <param name="requiresElevation">Whether the action runs only on an elevated agent.</param>
     public async Task<ExecutionResponse> RunAsync(
         string actionId,
         IReadOnlyDictionary<string, JsonNode?> parameterValues,
-        Func<Task<ExecutionResponse>> execute)
+        bool requiresElevation,
+        Func<RunningExecution, Task<ExecutionResponse>> execute)
     {
         var outcome = new TaskCompletionSource<ExecutionResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var execution = new RunningExecution(actionId, parameterValues, outcome.Task);
+        var execution = new RunningExecution(actionId, parameterValues, requiresElevation, outcome.Task);
         try
         {
             Add(execution);
-            var response = await execute().ConfigureAwait(false);
+            var response = await execute(execution).ConfigureAwait(false);
             outcome.SetResult(response);
             return response;
         }
@@ -81,6 +86,37 @@ public sealed class ExecutionTracker
         }
     }
 
+    /// <summary>
+    /// Waits until the agent can be restarted elevated for
+    /// <paramref name="execution"/> without stopping another execution: until
+    /// every other execution has ended, including one started during the
+    /// wait, except the ones started after it that require elevation too,
+    /// which wait for it instead. Completes at once when there is nothing to
+    /// wait for.
+    /// </summary>
+    public async Task WaitForOthersBeforeElevatingAsync(RunningExecution execution, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            Task[] others;
+            lock (_gate)
+            {
+                var position = _running.IndexOf(execution);
+                others = _running
+                    .Where((other, index) => index != position
+                        && !other.Outcome.IsCompleted
+                        && !(index > position && other.RequiresElevation))
+                    .Select(other => (Task)other.Outcome)
+                    .ToArray();
+            }
+
+            if (others.Length == 0)
+                return;
+
+            await Task.WhenAny(others).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private void Add(RunningExecution execution)
     {
         lock (_gate)
@@ -98,8 +134,10 @@ public sealed class ExecutionTracker
 
 /// <summary>An execution the user has asked for that has not ended.</summary>
 /// <param name="ParameterValues">The parameter values it was asked to run with.</param>
+/// <param name="RequiresElevation">Whether the action runs only on an elevated agent.</param>
 /// <param name="Outcome">How it will end, as <see cref="ExecutionTracker.RunAsync"/> returns it to its caller.</param>
 public sealed record RunningExecution(
     string ActionId,
     IReadOnlyDictionary<string, JsonNode?> ParameterValues,
+    bool RequiresElevation,
     Task<ExecutionResponse> Outcome);

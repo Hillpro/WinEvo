@@ -8,8 +8,11 @@ public class ExecutionTrackerTests
 {
     private const string LongAction = "test.long-action";
     private const string OtherAction = "test.other-action";
+    private const string ElevatedAction = "test.elevated-action";
+    private const string OtherElevatedAction = "test.other-elevated-action";
 
     private static readonly Dictionary<string, JsonNode?> s_noParameters = [];
+    private static readonly TimeSpan s_testTimeout = TimeSpan.FromSeconds(5);
 
     private readonly ExecutionTracker _tracker = new();
 
@@ -38,7 +41,7 @@ public class ExecutionTrackerTests
     {
         var countWhenStarted = -1;
 
-        await _tracker.RunAsync(LongAction, s_noParameters, () =>
+        await _tracker.RunAsync(LongAction, s_noParameters, requiresElevation: false, _ =>
         {
             // Where the elevation prompt and the agent connection happen.
             countWhenStarted = _tracker.RunningCount;
@@ -104,7 +107,7 @@ public class ExecutionTrackerTests
         };
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => _tracker.RunAsync(LongAction, s_noParameters, () => Task.FromResult(Succeeded())));
+            () => _tracker.RunAsync(LongAction, s_noParameters, requiresElevation: false, _ => Task.FromResult(Succeeded())));
 
         Assert.Equal("subscriber failed", error.Message);
         Assert.Equal(0, _tracker.RunningCount);
@@ -146,7 +149,7 @@ public class ExecutionTrackerTests
     {
         var response = new TaskCompletionSource<ExecutionResponse>();
         var parameterValues = new Dictionary<string, JsonNode?> { ["drive"] = JsonValue.Create(@"D:\") };
-        var running = _tracker.RunAsync(LongAction, parameterValues, () => response.Task);
+        var running = _tracker.RunAsync(LongAction, parameterValues, requiresElevation: false, _ => response.Task);
 
         var followed = _tracker.FindRunning(LongAction);
 
@@ -185,8 +188,57 @@ public class ExecutionTrackerTests
         Assert.Equal(0, _tracker.RunningCount);
     }
 
-    private Task<ExecutionResponse> Run(string actionId, TaskCompletionSource<ExecutionResponse> response)
-        => _tracker.RunAsync(actionId, s_noParameters, () => response.Task);
+    // ------------------------------------------------------------ waiting before elevating
+
+    [Fact]
+    public async Task Elevating_waits_for_the_executions_already_running()
+    {
+        var other = new TaskCompletionSource<ExecutionResponse>();
+        var otherRunning = Run(OtherAction, other);
+        _ = Run(ElevatedAction, new TaskCompletionSource<ExecutionResponse>(), requiresElevation: true);
+
+        var othersEnded = WaitBeforeElevating(ElevatedAction);
+
+        Assert.False(othersEnded.IsCompleted);
+        other.SetResult(Succeeded());
+        await otherRunning;
+        await othersEnded.WaitAsync(s_testTimeout, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task Elevating_waits_for_an_execution_started_during_the_wait()
+    {
+        var first = new TaskCompletionSource<ExecutionResponse>();
+        var firstRunning = Run(OtherAction, first);
+        _ = Run(ElevatedAction, new TaskCompletionSource<ExecutionResponse>(), requiresElevation: true);
+        var othersEnded = WaitBeforeElevating(ElevatedAction);
+
+        var startedDuringTheWait = new TaskCompletionSource<ExecutionResponse>();
+        var startedDuringTheWaitRunning = Run(LongAction, startedDuringTheWait);
+        first.SetResult(Succeeded());
+        await firstRunning;
+
+        Assert.False(othersEnded.IsCompleted);
+        startedDuringTheWait.SetResult(Succeeded());
+        await startedDuringTheWaitRunning;
+        await othersEnded.WaitAsync(s_testTimeout, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public void A_later_execution_that_also_elevates_waits_for_the_earlier_one_and_not_the_reverse()
+    {
+        _ = Run(ElevatedAction, new TaskCompletionSource<ExecutionResponse>(), requiresElevation: true);
+        _ = Run(OtherElevatedAction, new TaskCompletionSource<ExecutionResponse>(), requiresElevation: true);
+
+        Assert.True(WaitBeforeElevating(ElevatedAction).IsCompleted);
+        Assert.False(WaitBeforeElevating(OtherElevatedAction).IsCompleted);
+    }
+
+    private Task WaitBeforeElevating(string actionId)
+        => _tracker.WaitForOthersBeforeElevatingAsync(_tracker.FindRunning(actionId)!, TestContext.Current.CancellationToken);
+
+    private Task<ExecutionResponse> Run(string actionId, TaskCompletionSource<ExecutionResponse> response, bool requiresElevation = false)
+        => _tracker.RunAsync(actionId, s_noParameters, requiresElevation, _ => response.Task);
 
     private static ExecutionResponse Succeeded() => new() { Success = true };
 }
