@@ -108,7 +108,7 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
         IsRunning = true;
         Status = null;
         ResultDetail = null;
-        var sentToAgent = false;
+        var succeeded = false;
 
         try
         {
@@ -136,13 +136,15 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
                 if (client is null)
                     return null;
 
-                sentToAgent = true;
                 await _dispatcher.RunOnUiAsync(() => Status = Text("Status_Running")).ConfigureAwait(false);
                 return await client.ExecuteAsync(Item.Id, parameterValues, ct).ConfigureAwait(false);
             }).ConfigureAwait(false);
 
             if (response is not null)
+            {
+                succeeded = response.Success;
                 await _dispatcher.RunOnUiAsync(() => ShowOutcome(response)).ConfigureAwait(false);
+            }
         }
         catch (Exception ex)
         {
@@ -150,20 +152,15 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
         }
         finally
         {
-            await _dispatcher.RunOnUiAsync(() =>
-            {
-                // Nothing reached the agent, so the system is as it was before the request.
-                if (!sentToAgent)
-                    Interaction.OnRequestNotSent();
-                EndRun();
-            }).ConfigureAwait(false);
+            await _dispatcher.RunOnUiAsync(() => EndRun(succeeded)).ConfigureAwait(false);
         }
     }
 
     /// <summary>Re-reads the live state however the run ended, so inputs that mirror the system show what the run left.</summary>
-    private void EndRun()
+    private void EndRun(bool succeeded)
     {
         IsRunning = false;
+        Interaction.OnRunEnded(succeeded);
         StartLiveStateRead();
     }
 
@@ -180,9 +177,11 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
             Status = Text("Status_Running");
         }).ConfigureAwait(false);
 
+        var succeeded = false;
         try
         {
             var response = await runningOutcome.ConfigureAwait(false);
+            succeeded = response?.Success == true;
             await _dispatcher.RunOnUiAsync(() =>
             {
                 // No response: the execution ended before it reached the agent.
@@ -198,7 +197,7 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
         }
         finally
         {
-            await _dispatcher.RunOnUiAsync(EndRun).ConfigureAwait(false);
+            await _dispatcher.RunOnUiAsync(() => EndRun(succeeded)).ConfigureAwait(false);
         }
     }
 

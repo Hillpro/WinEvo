@@ -22,7 +22,6 @@ public static class ExecutionOutcomeText
                 : ViewModelText.Get("Status_Succeeded", culture);
         }
 
-        // Names the step that stopped the action, not an earlier tolerated one.
         for (var index = 0; index < steps.Count; index++)
         {
             if (steps[index].StoppedTheAction)

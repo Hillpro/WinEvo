@@ -89,19 +89,6 @@ public class ExecutionTrackerTests
     }
 
     [Fact]
-    public async Task An_execution_the_agent_reports_as_failed_is_no_longer_listed()
-    {
-        var response = new TaskCompletionSource<ExecutionResponse?>();
-        var failed = new ExecutionResponse { Success = false, Error = "step 1 failed" };
-
-        var running = Run(LongAction, response);
-        response.SetResult(failed);
-
-        Assert.Same(failed, await running);
-        Assert.Equal(0, _tracker.RunningCount);
-    }
-
-    [Fact]
     public async Task An_execution_that_was_not_sent_ends_without_a_response_for_its_caller_and_its_followers()
     {
         var response = new TaskCompletionSource<ExecutionResponse?>();

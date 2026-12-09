@@ -56,13 +56,14 @@ public sealed class ToggleInteractionController : InteractionController, IDispos
     }
 
     /// <summary>
-    /// Puts the switch back where it was before the flip. Without it, the
-    /// switch would show the requested position when no agent can be asked
-    /// for the real one.
+    /// Puts the switch back where it was before the flip when the run did not
+    /// succeed; after a successful run it keeps the requested position, which
+    /// the run applied. The live-state read that follows replaces either
+    /// position with the one the agent reports, when an agent can answer.
     /// </summary>
-    public override void OnRequestNotSent()
+    public override void OnRunEnded(bool succeeded)
     {
-        if (_positionBeforeFlip is bool position)
+        if (!succeeded && _positionBeforeFlip is bool position)
             SwitchInput.ShowLiveValue(position);
     }
 

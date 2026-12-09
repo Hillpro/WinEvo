@@ -96,10 +96,5 @@ public sealed class ExecutionTracker
         Changed?.Invoke();
     }
 
-    /// <summary>A class, not a record: two executions of the same action must stay distinct entries.</summary>
-    private sealed class RunningExecution(string actionId, Task<ExecutionResponse?> outcome)
-    {
-        public string ActionId { get; } = actionId;
-        public Task<ExecutionResponse?> Outcome { get; } = outcome;
-    }
+    private sealed record RunningExecution(string ActionId, Task<ExecutionResponse?> Outcome);
 }

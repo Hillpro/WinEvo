@@ -21,10 +21,11 @@ public abstract class InteractionController : ObservableObject
     public ActionDetailViewModel Detail { get; }
 
     /// <summary>
-    /// The user's request ended before anything was sent to the agent
-    /// (declined, no agent), so the system is as it was before the request.
+    /// A run of the action ended, just before the live state is read again.
+    /// <paramref name="succeeded"/> is false when the run failed, crashed, or
+    /// never reached the agent.
     /// </summary>
-    public virtual void OnRequestNotSent()
+    public virtual void OnRunEnded(bool succeeded)
     {
     }
 }

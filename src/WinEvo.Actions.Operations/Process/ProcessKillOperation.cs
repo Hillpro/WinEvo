@@ -24,20 +24,23 @@ public sealed class ProcessKillOperation : ActionOperation
     public int? Pid { get; init; }
 
     public override Task<OperationResult> ExecuteAsync(OperationContext context, CancellationToken cancellationToken)
+        => Task.FromResult(Kill());
+
+    private OperationResult Kill()
     {
         try
         {
             if (Pid is int pid)
             {
                 using var process = Process.GetProcessById(pid);
-                var failure = TryKill(process);
-                return Task.FromResult(failure is null
+                var failure = KillAndWait(process);
+                return failure is null
                     ? OperationResult.Ok($"killed pid {pid}")
-                    : OperationResult.Fail(failure, $"could not kill pid {pid}"));
+                    : OperationResult.Fail(failure, $"could not kill pid {pid}");
             }
 
             if (string.IsNullOrWhiteSpace(Name))
-                return Task.FromResult(OperationResult.Fail("neither 'name' nor 'pid' provided"));
+                return OperationResult.Fail("neither 'name' nor 'pid' provided");
 
             var processes = Process.GetProcessesByName(Name);
             var failures = new List<string>();
@@ -45,26 +48,26 @@ public sealed class ProcessKillOperation : ActionOperation
             {
                 using (process)
                 {
-                    if (TryKill(process) is string failure)
+                    if (KillAndWait(process) is string failure)
                         failures.Add($"pid {process.Id}: {failure}");
                 }
             }
 
             var killed = processes.Length - failures.Count;
-            return Task.FromResult(failures.Count == 0
+            return failures.Count == 0
                 ? OperationResult.Ok($"killed {killed} process(es) named '{Name}'")
                 : OperationResult.Fail(
                     string.Join("; ", failures),
-                    $"killed {killed} of {processes.Length} process(es) named '{Name}'"));
+                    $"killed {killed} of {processes.Length} process(es) named '{Name}'");
         }
         catch (ArgumentException)
         {
             // GetProcessById throws when the pid is not running; treat as success (nothing to kill).
-            return Task.FromResult(OperationResult.Ok("process not running"));
+            return OperationResult.Ok("process not running");
         }
         catch (Exception ex)
         {
-            return Task.FromResult(OperationResult.Fail(ex.GetType().Name, ex.Message));
+            return OperationResult.Fail(ex.GetType().Name, ex.Message);
         }
     }
 
@@ -73,7 +76,7 @@ public sealed class ProcessKillOperation : ActionOperation
     /// it is still running, or <see langword="null"/> once it is gone, which
     /// includes a process that ended on its own before it could be killed.
     /// </summary>
-    private static string? TryKill(Process process)
+    private static string? KillAndWait(Process process)
     {
         try
         {

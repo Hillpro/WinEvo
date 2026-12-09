@@ -67,7 +67,7 @@ public sealed class ReadStateRequest : PipeMessage
 
 /// <summary>
 /// Live values keyed by parameter id. A parameter that is absent has no
-/// readable state; the Shell keeps its declared default.
+/// readable state; the Shell's input keeps what it shows.
 /// </summary>
 public sealed class StateResponse : PipeMessage
 {

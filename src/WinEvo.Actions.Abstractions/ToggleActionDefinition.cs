@@ -13,8 +13,6 @@ public abstract class ToggleActionDefinition : ActionDefinition
     /// <summary>Id of the boolean parameter carrying the requested switch position.</summary>
     public const string IsOnParameterId = "isOn";
 
-    private readonly bool _isOnWhenUnknown;
-
     /// <param name="descriptor">The action's identity and display text. Must not declare parameters.</param>
     /// <param name="switchLabel">Label shown next to the switch.</param>
     /// <param name="switchDescription">Optional explanation of what on and off mean.</param>
@@ -32,7 +30,6 @@ public abstract class ToggleActionDefinition : ActionDefinition
                 nameof(descriptor));
         }
 
-        _isOnWhenUnknown = isOnWhenUnknown;
         Descriptor = descriptor with
         {
             Interaction = InteractionMode.Toggle,
@@ -54,21 +51,15 @@ public abstract class ToggleActionDefinition : ActionDefinition
     public sealed override Task ExecuteAsync(ActionExecution execution, CancellationToken cancellationToken)
         => ApplyAsync(execution.GetBoolean(IsOnParameterId), execution, cancellationToken);
 
-    /// <summary>
-    /// Always reports a position, <c>isOnWhenUnknown</c> when the state cannot
-    /// be determined. An absent value would leave the Shell's switch wherever
-    /// it was, which after a failed run is the position the user asked for.
-    /// </summary>
     public sealed override async Task<IReadOnlyDictionary<string, object?>> ReadStateAsync(CancellationToken cancellationToken)
     {
         var isOn = await ReadIsOnAsync(cancellationToken).ConfigureAwait(false);
-        return new Dictionary<string, object?> { [IsOnParameterId] = isOn ?? _isOnWhenUnknown };
+        return isOn is null
+            ? ReadOnlyDictionary<string, object?>.Empty
+            : new Dictionary<string, object?> { [IsOnParameterId] = isOn.Value };
     }
 
-    /// <summary>
-    /// Current switch position on this machine, or <see langword="null"/> when
-    /// it cannot be determined, in which case the switch shows <c>isOnWhenUnknown</c>.
-    /// </summary>
+    /// <summary>Current switch position on this machine, or <see langword="null"/> when it cannot be determined.</summary>
     protected abstract Task<bool?> ReadIsOnAsync(CancellationToken cancellationToken);
 
     /// <summary>Moves the system to the requested switch position.</summary>

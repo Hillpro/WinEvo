@@ -124,13 +124,12 @@ public partial class ShellTextResourcesTests
     }
 
     [Fact]
-    public void Every_translated_language_has_view_model_and_action_text()
+    public void Every_translated_language_has_action_text()
     {
+        // View-model text needs no such check: ViewModelStrings throws for a
+        // language that has none, in the tests above.
         Assert.All(Translations(), language =>
-        {
-            Assert.True(File.Exists(Path.Combine(RepositoryRoot(), "src", "WinEvo.Shell.Core", $"Strings.{language}.resx")), $"no view-model text in '{language}'");
-            Assert.True(File.Exists(Path.Combine(RepositoryRoot(), "src", "WinEvo.Actions", $"Strings.{language}.resx")), $"no action text in '{language}'");
-        });
+            Assert.True(File.Exists(Path.Combine(RepositoryRoot(), "src", "WinEvo.Actions", $"Strings.{language}.resx")), $"no action text in '{language}'"));
     }
 
     // ------------------------------------------------------------ helpers
