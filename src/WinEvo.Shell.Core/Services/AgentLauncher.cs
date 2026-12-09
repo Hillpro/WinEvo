@@ -42,8 +42,11 @@ public sealed class AgentLauncher : IAsyncDisposable
 
     /// <summary>
     /// Launch a fresh broker process and connect to its pipe. Fails cleanly if
-    /// the process can't start or the user cancels UAC, and records why in
-    /// <see cref="LastStartFailure"/>.
+    /// the process can't start or the user cancels UAC. Records why in
+    /// <see cref="LastStartFailure"/>, except for a cancelled UAC prompt,
+    /// which is an answer rather than a failure:
+    /// <see cref="EnsureElevatedAsync"/> restarts the unelevated broker, whose
+    /// own start records any failure it meets.
     /// </summary>
     public async Task<IAgentClient> StartAsync(bool elevated = false, CancellationToken ct = default)
     {
@@ -73,8 +76,11 @@ public sealed class AgentLauncher : IAsyncDisposable
             if (client is not null)
                 await client.DisposeAsync().ConfigureAwait(false);
             TryKill(process);
-            LastStartFailure = ex.Message;
-            StateChanged?.Invoke();
+            if (ex is not ElevationCancelledException)
+            {
+                LastStartFailure = ex.Message;
+                StateChanged?.Invoke();
+            }
             throw;
         }
     }

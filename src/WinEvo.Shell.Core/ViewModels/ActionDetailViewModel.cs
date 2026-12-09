@@ -245,10 +245,11 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
         {
             var othersEnded = _executions.WaitForOthersBeforeElevatingAsync(execution, ct);
             if (!othersEnded.IsCompleted)
-            {
                 await _dispatcher.RunOnUiAsync(() => Status = Text("Status_WaitingForAnotherAction")).ConfigureAwait(false);
-                await othersEnded.ConfigureAwait(false);
-            }
+
+            // Awaited even when already complete, so a cancelled wait stops
+            // here instead of going on to restart the agent.
+            await othersEnded.ConfigureAwait(false);
 
             await _dispatcher.RunOnUiAsync(() => Status = Text("Status_WaitingForElevation")).ConfigureAwait(false);
             try
