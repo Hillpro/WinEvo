@@ -22,6 +22,7 @@ namespace WinEvo.Shell;
 public partial class App : Application
 {
     private AgentLauncher? _agentLauncher;
+    private readonly ExecutionTracker _executions = new();
     private MainWindow? _window;
 
     private const string LanguageOverrideVariable = "WINEVO_LANGUAGE";
@@ -50,33 +51,53 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// Makes every piece of text in the window follow the same language: the
-    /// user's Windows display language, <see cref="CultureInfo.CurrentUICulture"/>.
-    /// The <c>.resx</c> text (actions, view models) uses it natively. The XAML
-    /// text (<c>.resw</c>) is resolved by a separate Windows component that, in
-    /// an unpackaged app, looks at the system display language instead, so it
-    /// is told explicitly which language to use.
+    /// Makes every piece of text in the window follow one language: the
+    /// translation matching the user's Windows display language, or English.
+    /// The <c>.resx</c> text (actions, view models) follows
+    /// <see cref="CultureInfo.CurrentUICulture"/>. The XAML text (<c>.resw</c>)
+    /// is resolved by a separate Windows component that, in an unpackaged app,
+    /// looks at the system display language instead, so it is told explicitly
+    /// which language to use. That override only puts a language first in the
+    /// list the XAML text is matched against, so it must be a translated one:
+    /// with any other, a language further down the user's list could win for
+    /// the XAML while the <c>.resx</c> text falls back to English.
     /// </summary>
     private static void UseOneDisplayLanguage()
     {
-        // Lets a developer or a tester see another language without changing
-        // the Windows display language, e.g. WINEVO_LANGUAGE=fr.
-        var requested = Environment.GetEnvironmentVariable(LanguageOverrideVariable);
-        if (!string.IsNullOrWhiteSpace(requested))
-        {
-            try
-            {
-                var culture = CultureInfo.GetCultureInfo(requested);
-                CultureInfo.CurrentUICulture = culture;
-                CultureInfo.DefaultThreadCurrentUICulture = culture;
-            }
-            catch (CultureNotFoundException)
-            {
-                ShellLog.Write($"ignoring {LanguageOverrideVariable}='{requested}': not a known language");
-            }
-        }
+        var language = WindowLanguage.Choose(RequestedLanguage());
+        CultureInfo.CurrentUICulture = language;
+        CultureInfo.DefaultThreadCurrentUICulture = language;
 
-        ApplicationLanguages.PrimaryLanguageOverride = CultureInfo.CurrentUICulture.Name;
+        try
+        {
+            ApplicationLanguages.PrimaryLanguageOverride = language.Name;
+        }
+        catch (Exception ex)
+        {
+            ShellLog.WriteException($"could not set the XAML language to '{language.Name}'", ex);
+        }
+    }
+
+    /// <summary>
+    /// The Windows display language, unless <c>WINEVO_LANGUAGE</c> names
+    /// another: it lets a developer or a tester see another language without
+    /// changing Windows, e.g. <c>WINEVO_LANGUAGE=fr</c>.
+    /// </summary>
+    private static CultureInfo RequestedLanguage()
+    {
+        var requested = Environment.GetEnvironmentVariable(LanguageOverrideVariable);
+        if (string.IsNullOrWhiteSpace(requested))
+            return CultureInfo.CurrentUICulture;
+
+        try
+        {
+            return CultureInfo.GetCultureInfo(requested);
+        }
+        catch (CultureNotFoundException)
+        {
+            ShellLog.Write($"ignoring {LanguageOverrideVariable}='{requested}': not a known language");
+            return CultureInfo.CurrentUICulture;
+        }
     }
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
@@ -104,7 +125,7 @@ public partial class App : Application
         var parameterFactory = new ParameterInputFactory(new SystemDriveProvider(culture));
 
         var viewModel = new MainViewModel(
-            new CoreActionCatalog(), _agentLauncher, culture,
+            new CoreActionCatalog(), _agentLauncher, _executions, culture,
             dispatcherQueue, confirmation, parameterFactory);
 
         _window = new MainWindow(viewModel);
@@ -133,12 +154,9 @@ public partial class App : Application
         if (_teardownStarted) return;
         _teardownStarted = true;
 
-        // Broker mode: if an action is running, confirm before killing the agent,
-        // since teardown ends the child operation abruptly.
-        // TODO: aggregate IsRunning across all in-flight actions on MainViewModel
-        // so executions whose Detail VM was replaced by switching selection are
-        // also observed here, not just the currently-selected one.
-        if (_window?.ViewModel.Detail?.IsRunning == true
+        // Broker mode: if any action is running, selected or not, confirm
+        // before killing the agent, since teardown ends it abruptly.
+        if (_executions.RunningCount > 0
             && !await ConfirmStopRunningActionAsync())
         {
             // User chose to let the action finish.
@@ -178,7 +196,20 @@ public partial class App : Application
             // without it the dialog fails to present and ShowAsync throws.
             XamlRoot = _window!.Content.XamlRoot,
         };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+
+        try
+        {
+            return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        }
+        catch (Exception ex)
+        {
+            // WinUI shows one ContentDialog at a time, and ShowAsync throws
+            // while another is open: an action's warning, or About. The action
+            // keeps running and the window stays open; closing it again once
+            // that dialog is answered asks the question.
+            ShellLog.WriteException("could not ask whether to stop the running action", ex);
+            return false;
+        }
     }
     
     private void OnApplicationUnhandledException(

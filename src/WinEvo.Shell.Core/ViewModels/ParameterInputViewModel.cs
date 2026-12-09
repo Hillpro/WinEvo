@@ -26,6 +26,7 @@ public abstract class ParameterInputViewModel : ObservableObject
     public bool Required => Parameter.Required;
     public string DisplayName { get; }
     public string? DisplayDescription { get; }
+    public bool HasDescription => !string.IsNullOrWhiteSpace(DisplayDescription);
 
     /// <summary>
     /// True when the user has supplied a usable value. The <c>Execute</c>
@@ -37,9 +38,9 @@ public abstract class ParameterInputViewModel : ObservableObject
     public abstract JsonNode? ToJsonValue();
 
     /// <summary>
-    /// Displays the value currently in effect on the system, as read by the
-    /// agent, in place of the declared default. This is not user input: it
-    /// must not trigger anything a user edit would.
+    /// Displays a value the user did not enter: the one currently in effect
+    /// on the system, as read by the agent, or the one a running execution
+    /// was asked to run with. It must not trigger anything a user edit would.
     /// </summary>
     public abstract void ShowLiveValue(JsonNode liveValue);
 }

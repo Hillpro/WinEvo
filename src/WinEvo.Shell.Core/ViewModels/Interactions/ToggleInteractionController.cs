@@ -6,10 +6,11 @@ namespace WinEvo.Shell.Core.ViewModels.Interactions;
 /// <summary>
 /// Stateful on/off mode. Binds a <c>ToggleSwitch</c> to the action's single
 /// boolean parameter and fires <see cref="ActionDetailViewModel.ExecuteCommand"/>
-/// whenever the user flips it. The switch's initial position is the live
-/// system state, which <see cref="ActionDetailViewModel"/> reads from the
-/// agent; the controller keeps the switch disabled until that read is over
-/// and while the action runs.
+/// whenever the user flips it. The switch's position is the live system
+/// state, which <see cref="ActionDetailViewModel"/> reads from the agent when
+/// the action is selected, when an agent connects and after each run; the
+/// controller keeps the switch disabled while a read is in flight and while
+/// the action runs.
 /// Subscribes to <see cref="BooleanParameterInputViewModel.UserChangedValue"/>
 /// (not generic <c>PropertyChanged</c>) so showing the live state does NOT
 /// trigger an execute — the event is raised only when the public setter is
@@ -17,27 +18,30 @@ namespace WinEvo.Shell.Core.ViewModels.Interactions;
 /// </summary>
 public sealed class ToggleInteractionController : InteractionController, IDisposable
 {
-    private readonly BooleanParameterInputViewModel _toggleParameter;
+    private bool? _positionBeforeFlip;
 
     public ToggleInteractionController(ActionDetailViewModel detail) : base(detail)
     {
         // A toggle action's only parameter is its switch; ToggleActionDefinition
         // builds the descriptor that way.
-        _toggleParameter = detail.Parameters.OfType<BooleanParameterInputViewModel>().Single();
+        SwitchInput = detail.Parameters.OfType<BooleanParameterInputViewModel>().Single();
 
-        _toggleParameter.UserChangedValue += OnUserChangedValue;
-        _toggleParameter.PropertyChanged += OnParameterPropertyChanged;
+        SwitchInput.UserChangedValue += OnUserChangedValue;
+        SwitchInput.PropertyChanged += OnParameterPropertyChanged;
         detail.PropertyChanged += OnDetailPropertyChanged;
     }
+
+    /// <summary>The switch's input: its label and description bind here.</summary>
+    public BooleanParameterInputViewModel SwitchInput { get; }
 
     /// <summary>Two-way: the ToggleSwitch's IsOn binds here.</summary>
     public bool IsOn
     {
-        get => _toggleParameter.Value;
-        set => _toggleParameter.Value = value;
+        get => SwitchInput.Value;
+        set => SwitchInput.Value = value;
     }
 
-    /// <summary>True while the initial-state read is in flight.</summary>
+    /// <summary>True while a live-state read is in flight.</summary>
     public bool IsLoadingState => Detail.IsReadingLiveState;
 
     /// <summary>True when the toggle should accept user input: not running, not loading.</summary>
@@ -46,8 +50,21 @@ public sealed class ToggleInteractionController : InteractionController, IDispos
     private void OnUserChangedValue(object? sender, EventArgs e)
     {
         if (Detail.IsRunning) return;
+        _positionBeforeFlip = !SwitchInput.Value;
         if (Detail.ExecuteCommand.CanExecute(null))
             Detail.ExecuteCommand.Execute(null);
+    }
+
+    /// <summary>
+    /// Puts the switch back where it was before the flip when the run did not
+    /// succeed; after a successful run it keeps the requested position, which
+    /// the run applied. The live-state read that follows replaces either
+    /// position with the one the agent reports, when an agent can answer.
+    /// </summary>
+    public override void OnRunEnded(bool succeeded)
+    {
+        if (!succeeded && _positionBeforeFlip is bool position)
+            SwitchInput.ShowLiveValue(position);
     }
 
     private void OnParameterPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -72,8 +89,8 @@ public sealed class ToggleInteractionController : InteractionController, IDispos
 
     public void Dispose()
     {
-        _toggleParameter.UserChangedValue -= OnUserChangedValue;
-        _toggleParameter.PropertyChanged -= OnParameterPropertyChanged;
+        SwitchInput.UserChangedValue -= OnUserChangedValue;
+        SwitchInput.PropertyChanged -= OnParameterPropertyChanged;
         Detail.PropertyChanged -= OnDetailPropertyChanged;
     }
 }

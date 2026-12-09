@@ -13,12 +13,24 @@
     Adding a new parameter type means:
       1. A new ParameterInputViewModel subclass in WinEvo.Shell.Core.
       2. A new property on ParameterInputTemplateSelector.
-      3. A new DataTemplate slot below.
+      3. A new DataTemplate slot below, ending with the description line
+         (a TextBlock with the ParameterDescriptionText style).
 -->
 <ResourceDictionary
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="using:WinEvo.Shell">
+    xmlns:local="using:WinEvo.Shell"
+    xmlns:conv="using:WinEvo.Shell.Services">
+
+    <!-- Also used by InteractionTemplates.xaml, which App.xaml merges after this dictionary. -->
+    <conv:BoolToVisibilityConverter x:Key="BoolToVisibility" />
+
+    <!-- The description line under an input. Also used by InteractionTemplates.xaml. -->
+    <Style x:Key="ParameterDescriptionText" TargetType="TextBlock">
+        <Setter Property="Opacity" Value="0.75" />
+        <Setter Property="FontSize" Value="12" />
+        <Setter Property="TextWrapping" Value="Wrap" />
+    </Style>
 
     <local:ParameterInputTemplateSelector x:Key="ParameterInputTemplateSelector">
         <local:ParameterInputTemplateSelector.StringTemplate>
@@ -26,6 +38,10 @@
                 <StackPanel Spacing="4" Margin="0,0,0,12">
                     <TextBlock Text="{Binding DisplayName}" />
                     <TextBox Text="{Binding Value, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                    <TextBlock
+                        Style="{StaticResource ParameterDescriptionText}"
+                        Text="{Binding DisplayDescription}"
+                        Visibility="{Binding HasDescription, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
             </DataTemplate>
         </local:ParameterInputTemplateSelector.StringTemplate>
@@ -39,6 +55,10 @@
                         Maximum="{Binding Maximum}"
                         SpinButtonPlacementMode="Inline"
                         HorizontalAlignment="Stretch" />
+                    <TextBlock
+                        Style="{StaticResource ParameterDescriptionText}"
+                        Text="{Binding DisplayDescription}"
+                        Visibility="{Binding HasDescription, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
             </DataTemplate>
         </local:ParameterInputTemplateSelector.IntegerTemplate>
@@ -46,7 +66,14 @@
             <DataTemplate>
                 <StackPanel Spacing="4" Margin="0,0,0,12">
                     <TextBlock Text="{Binding DisplayName}" />
-                    <ToggleSwitch IsOn="{Binding Value, Mode=TwoWay}" />
+                    <ToggleSwitch
+                        x:Uid="OnOffSwitch"
+                        OnContent="On" OffContent="Off"
+                        IsOn="{Binding Value, Mode=TwoWay}" />
+                    <TextBlock
+                        Style="{StaticResource ParameterDescriptionText}"
+                        Text="{Binding DisplayDescription}"
+                        Visibility="{Binding HasDescription, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
             </DataTemplate>
         </local:ParameterInputTemplateSelector.BooleanTemplate>
@@ -58,6 +85,10 @@
                         ItemsSource="{Binding Choices}"
                         SelectedItem="{Binding SelectedChoice, Mode=TwoWay}"
                         HorizontalAlignment="Stretch" />
+                    <TextBlock
+                        Style="{StaticResource ParameterDescriptionText}"
+                        Text="{Binding DisplayDescription}"
+                        Visibility="{Binding HasDescription, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
             </DataTemplate>
         </local:ParameterInputTemplateSelector.EnumTemplate>
@@ -72,6 +103,10 @@
                         DisplayMemberPath="Label"
                         PlaceholderText="No drives available"
                         HorizontalAlignment="Stretch" />
+                    <TextBlock
+                        Style="{StaticResource ParameterDescriptionText}"
+                        Text="{Binding DisplayDescription}"
+                        Visibility="{Binding HasDescription, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
             </DataTemplate>
         </local:ParameterInputTemplateSelector.DriveTemplate>

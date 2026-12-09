@@ -23,7 +23,7 @@ What remains untrusted is the **parameter values**. They come from the Shell, an
 ## Elevation
 
 - Actions declare `elevation: required | not-required | optional`.
-- When an action requires elevation, the Shell tears down its current broker and relaunches an elevated one via a single UAC prompt; the elevated broker persists for the session. See the UAC flow in [architecture.md](architecture.md).
+- When an action requires elevation, the Shell waits for the actions already running to end, then tears down its current broker and relaunches an elevated one via a single UAC prompt; the elevated broker persists for the session. See the UAC flow in [architecture.md](architecture.md).
 - *(not implemented yet)* **Service mode.** The target design installs a Windows Service for persistent background execution; the UI toggle that switches between service and on-demand broker is not wired. Only the on-demand broker is shipped today.
 - *(not implemented yet)* **Authenticode client verification.** The agent will eventually resolve the connecting client's PID via `GetNamedPipeClientProcessId` and verify its Authenticode signature before accepting commands. The named-pipe ACL is the only access control today — DACL grants the same-user SID full duplex access, and when the broker is elevated the pipe's mandatory integrity label is lowered to Medium so an unelevated Shell can still connect.
 

@@ -43,29 +43,34 @@ public static class ActionExecutor
                 Success = step.Result.Success,
                 Message = step.Result.Message,
                 Error = step.Result.Error,
+                FailureTolerated = step.FailureTolerated,
             })
             .ToList();
+        var stoppingStep = stepResults.FindIndex(step => step.StoppedTheAction);
 
         return new ExecutionResponse
         {
             RequestId = requestId,
-            Success = crash is null && stepResults.All(s => s.Success),
-            Message = Summarize(stepResults, crash),
+            Success = crash is null && stoppingStep < 0,
+            Message = Summarize(stepResults, stoppingStep, crash),
             Error = crash is null ? null : crash.GetType().Name,
             StepResults = stepResults,
             Log = execution.LogLines,
         };
     }
 
-    private static string Summarize(List<StepResult> stepResults, Exception? crash)
+    private static string Summarize(List<StepResult> stepResults, int stoppingStep, Exception? crash)
     {
         if (crash is not null)
             return $"stopped after {stepResults.Count} step(s): {crash.Message}";
 
-        var firstFailure = stepResults.FindIndex(s => !s.Success);
-        return firstFailure < 0
+        if (stoppingStep >= 0)
+            return $"failed at step {stoppingStep + 1} of {stepResults.Count}";
+
+        var toleratedFailures = stepResults.Count(s => s.FailureTolerated);
+        return toleratedFailures == 0
             ? $"completed {stepResults.Count} step(s)"
-            : $"failed at step {firstFailure + 1} of {stepResults.Count}";
+            : $"completed {stepResults.Count} step(s), {toleratedFailures} failed without stopping the action";
     }
 
     /// <summary>

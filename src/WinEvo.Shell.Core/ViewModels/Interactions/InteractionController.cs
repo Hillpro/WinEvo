@@ -19,4 +19,13 @@ public abstract class InteractionController : ObservableObject
 
     /// <summary>The action this controller drives. Templates use it to reach Parameters, IsRunning, etc.</summary>
     public ActionDetailViewModel Detail { get; }
+
+    /// <summary>
+    /// A run of the action ended, just before the live state is read again.
+    /// <paramref name="succeeded"/> is false when the run failed, crashed, or
+    /// never reached the agent.
+    /// </summary>
+    public virtual void OnRunEnded(bool succeeded)
+    {
+    }
 }

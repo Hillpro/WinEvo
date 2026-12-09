@@ -11,7 +11,7 @@ namespace WinEvo.Shell.Core.ViewModels;
 /// <para>
 /// The value can change for two reasons, and only one of them is the user:
 /// a flip in the UI raises <see cref="UserChangedValue"/>, while
-/// <see cref="ShowLiveValue"/> does not. That lets
+/// <see cref="ShowLiveValue(bool)"/> does not. That lets
 /// <see cref="Interactions.ToggleInteractionController"/> distinguish "Windows
 /// currently looks like this" from "the user just flipped me, run the action."
 /// </para>
@@ -28,7 +28,7 @@ public sealed partial class BooleanParameterInputViewModel : ParameterInputViewM
 
     /// <summary>
     /// Toggle value. Setting this via XAML's TwoWay binding raises
-    /// <see cref="UserChangedValue"/>; <see cref="ShowLiveValue"/> updates the
+    /// <see cref="UserChangedValue"/>; <see cref="ShowLiveValue(bool)"/> updates the
     /// backing field directly and does not.
     /// </summary>
     public bool Value
@@ -45,7 +45,7 @@ public sealed partial class BooleanParameterInputViewModel : ParameterInputViewM
 
     /// <summary>
     /// Raised when <see cref="Value"/> is changed via the public setter
-    /// (i.e. XAML two-way binding), never by <see cref="ShowLiveValue"/>.
+    /// (i.e. XAML two-way binding), never by <see cref="ShowLiveValue(bool)"/>.
     /// </summary>
     public event EventHandler? UserChangedValue;
 
@@ -53,9 +53,11 @@ public sealed partial class BooleanParameterInputViewModel : ParameterInputViewM
 
     public override JsonNode? ToJsonValue() => JsonValue.Create(Value);
 
-    public override void ShowLiveValue(JsonNode liveValue)
+    public override void ShowLiveValue(JsonNode liveValue) => ShowLiveValue(liveValue.GetValue<bool>());
+
+    /// <summary>Shows <paramref name="isOn"/> as the system's position, without raising <see cref="UserChangedValue"/>.</summary>
+    public void ShowLiveValue(bool isOn)
     {
-        var isOn = liveValue.GetValue<bool>();
         if (_value == isOn) return;
         _value = isOn;
         OnPropertyChanged(nameof(Value));

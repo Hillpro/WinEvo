@@ -1,9 +1,11 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Text.Json.Nodes;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.UI.Dispatching;
 using WinEvo.Actions.Abstractions;
+using WinEvo.Ipc;
 using WinEvo.Shell.Core.Services;
 using WinEvo.Shell.Core.ViewModels.Interactions;
 
@@ -20,20 +22,24 @@ namespace WinEvo.Shell.Core.ViewModels;
 public sealed partial class ActionDetailViewModel : ObservableObject, IDisposable
 {
     private readonly AgentLauncher _agentLauncher;
+    private readonly ExecutionTracker _executions;
     private readonly DispatcherQueue _dispatcher;
     private readonly IConfirmationService _confirmation;
     private readonly CancellationTokenSource _liveStateRead = new();
+    private int _liveStateReadsInFlight; // UI thread only
     private bool _disposed;
 
     public ActionDetailViewModel(
         ActionItemViewModel item,
         CultureInfo culture,
         AgentLauncher agentLauncher,
+        ExecutionTracker executions,
         DispatcherQueue dispatcher,
         IConfirmationService confirmation,
         IParameterInputFactory parameterFactory)
     {
         _agentLauncher = agentLauncher;
+        _executions = executions;
         _dispatcher = dispatcher;
         _confirmation = confirmation;
         Item = item;
@@ -48,7 +54,21 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
             _ => new ButtonInteractionController(this),
         };
 
-        _ = ShowLiveStateAsync(_liveStateRead.Token);
+        _agentLauncher.StateChanged += OnAgentStateChanged;
+
+        // A running execution is followed to its end, which reads the live
+        // state: reading it now would only wait behind that execution. Until
+        // then, the inputs show what that execution was asked to run with.
+        var running = executions.FindRunning(item.Id);
+        if (running is not null)
+        {
+            ShowValues(running.ParameterValues);
+            _ = FollowRunningExecutionAsync(running.Outcome);
+        }
+        else
+        {
+            StartLiveStateRead();
+        }
     }
 
     public ActionItemViewModel Item { get; }
@@ -62,6 +82,7 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
     public InteractionController Interaction { get; }
 
     [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ExecuteCommand))]
     public partial bool IsRunning { get; set; }
 
     /// <summary>True while the agent is being asked what the system currently looks like.</summary>
@@ -86,9 +107,15 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
             return;
         }
 
+        // Taken when the user asks, before any wait: a live-state read
+        // finishing during the confirmation or the elevation prompt must not
+        // change what is sent.
+        var parameterValues = Parameters.ToDictionary(p => p.Id, p => p.ToJsonValue());
+
         IsRunning = true;
         Status = null;
         ResultDetail = null;
+        var succeeded = false;
 
         try
         {
@@ -106,66 +133,129 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
                 }
             }
 
-            var client = await ResolveClientAsync(ct).ConfigureAwait(false);
-            if (client is null)
-                return;
-
-            await _dispatcher.RunOnUiAsync(() => Status = Text("Status_Running")).ConfigureAwait(false);
-
-            var paramDict = Parameters.ToDictionary(p => p.Id, p => p.ToJsonValue());
-
-            var response = await client.ExecuteAsync(Item.Id, paramDict, ct).ConfigureAwait(false);
-
-            await _dispatcher.RunOnUiAsync(() =>
+            // Tracked from here, through the elevation prompt and the agent
+            // connection, but not during the warning dialog above: closing the
+            // window asks for confirmation in a dialog, and WinUI shows one
+            // dialog at a time.
+            var response = await _executions.RunAsync(Item.Id, parameterValues, Item.RequiresElevation, async execution =>
             {
-                Status = ExecutionOutcomeText.For(response, Culture);
-
-                // The agent's own account of the run. It is diagnostic output
-                // and stays in English, like the agent's log.
-                var detail = new System.Text.StringBuilder();
-                if (response.Message is not null)
-                    detail.AppendLine(response.Message);
-                foreach (var step in response.StepResults)
-                {
-                    var ok = step.Success ? "OK" : "FAIL";
-                    detail.AppendLine($"[{ok}] {step.Operation}"
-                        + (step.Message is null ? "" : $" — {step.Message}")
-                        + (step.Error is null ? "" : $" — {step.Error}"));
-                }
-                foreach (var line in response.Log)
-                    detail.AppendLine(line);
-                ResultDetail = detail.Length == 0 ? null : detail.ToString().TrimEnd();
+                var client = await ResolveClientAsync(execution, ct).ConfigureAwait(false);
+                await _dispatcher.RunOnUiAsync(() => Status = Text("Status_Running")).ConfigureAwait(false);
+                return await client.ExecuteAsync(Item.Id, parameterValues, ct).ConfigureAwait(false);
             }).ConfigureAwait(false);
+
+            succeeded = response.Success;
+            await _dispatcher.RunOnUiAsync(() => ShowOutcome(response)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            await _dispatcher.RunOnUiAsync(() =>
-            {
-                Status = Text("Status_Error", ex.Message);
-                ResultDetail = ex.ToString();
-            }).ConfigureAwait(false);
+            await _dispatcher.RunOnUiAsync(() => ShowError(ex)).ConfigureAwait(false);
         }
         finally
         {
-            await _dispatcher.RunOnUiAsync(() => IsRunning = false).ConfigureAwait(false);
+            await _dispatcher.RunOnUiAsync(() => EndRun(succeeded)).ConfigureAwait(false);
         }
     }
 
     /// <summary>
-    /// Returns the agent client to use for this execution, prompting for UAC
-    /// elevation when the selected action requires it. Updates <see cref="Status"/>
-    /// and returns <see langword="null"/> when the user cancels UAC or no agent
-    /// is reachable.
+    /// Tells the interaction controller how the run ended, then re-reads the
+    /// live state whatever the outcome, so inputs that mirror the system show
+    /// what the run left.
     /// </summary>
-    private async Task<IAgentClient?> ResolveClientAsync(CancellationToken ct)
+    private void EndRun(bool succeeded)
     {
-        var requiresElevation = Item.RequiresElevation;
+        IsRunning = false;
+        Interaction.OnRunEnded(succeeded);
+        StartLiveStateRead();
+    }
 
-        if (requiresElevation && !_agentLauncher.IsElevated)
+    /// <summary>
+    /// Shows as running an execution of this action that was started before
+    /// the user selected it again, then shows how that execution ended, so
+    /// the action never looks idle while the agent is still running it.
+    /// </summary>
+    private async Task FollowRunningExecutionAsync(Task<ExecutionResponse> runningOutcome)
+    {
+        await _dispatcher.RunOnUiAsync(() =>
         {
+            IsRunning = true;
+            Status = Text("Status_Running");
+        }).ConfigureAwait(false);
+
+        var succeeded = false;
+        try
+        {
+            var response = await runningOutcome.ConfigureAwait(false);
+            succeeded = response.Success;
+            await _dispatcher.RunOnUiAsync(() => ShowOutcome(response)).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            await _dispatcher.RunOnUiAsync(() => ShowError(ex)).ConfigureAwait(false);
+        }
+        finally
+        {
+            await _dispatcher.RunOnUiAsync(() => EndRun(succeeded)).ConfigureAwait(false);
+        }
+    }
+
+    private void ShowOutcome(ExecutionResponse response)
+    {
+        Status = ExecutionOutcomeText.For(response, Culture);
+
+        // The agent's own account of the run. It is diagnostic output and
+        // stays in English, like the agent's log.
+        var detail = new System.Text.StringBuilder();
+        if (response.Message is not null)
+            detail.AppendLine(response.Message);
+        foreach (var step in response.StepResults)
+        {
+            var outcome = step.Success ? "OK" : step.StoppedTheAction ? "FAIL" : "WARN";
+            detail.AppendLine($"[{outcome}] {step.Operation}"
+                + (step.Message is null ? "" : $" — {step.Message}")
+                + (step.Error is null ? "" : $" — {step.Error}"));
+        }
+        foreach (var line in response.Log)
+            detail.AppendLine(line);
+        ResultDetail = detail.Length == 0 ? null : detail.ToString().TrimEnd();
+    }
+
+    private void ShowError(Exception ex)
+    {
+        if (ex is RequestNotSentException notSent)
+        {
+            Status = notSent.Message;
+            return;
+        }
+
+        Status = Text("Status_Error", ex.Message);
+        ResultDetail = ex.ToString();
+    }
+
+    /// <summary>
+    /// Returns the agent client to use for <paramref name="execution"/>,
+    /// prompting for UAC elevation when the selected action requires it, once
+    /// the executions that restarting the agent would stop have ended. Throws
+    /// <see cref="RequestNotSentException"/> when the user cancels UAC or no
+    /// agent is reachable.
+    /// </summary>
+    private async Task<IAgentClient> ResolveClientAsync(RunningExecution execution, CancellationToken ct)
+    {
+        if (Item.RequiresElevation && !_agentLauncher.IsElevated)
+        {
+            var othersEnded = _executions.WaitForOthersBeforeElevatingAsync(execution, ct);
+            if (!othersEnded.IsCompleted)
+                await _dispatcher.RunOnUiAsync(() => Status = Text("Status_WaitingForAnotherAction")).ConfigureAwait(false);
+
+            // Awaited even when already complete, so a cancelled wait stops
+            // here instead of going on to restart the agent.
+            await othersEnded.ConfigureAwait(false);
+
             await _dispatcher.RunOnUiAsync(() => Status = Text("Status_WaitingForElevation")).ConfigureAwait(false);
             try
             {
+                // Returns at once when an execution that waited before this
+                // one has elevated the agent in the meantime.
                 return await _agentLauncher.EnsureElevatedAsync(ct).ConfigureAwait(false);
             }
             catch (ElevationCancelledException ex)
@@ -174,33 +264,60 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
                 // launch with the same error, so say which one we believe it
                 // was rather than blaming the user for a prompt they may never
                 // have been shown.
-                var message = Text(ex.Reason == ElevationFailureReason.DownloadMarkerPresent
+                throw new RequestNotSentException(Text(ex.Reason == ElevationFailureReason.DownloadMarkerPresent
                     ? "Status_BlockedDownload"
-                    : "Status_ElevationDeclined");
-
-                await _dispatcher.RunOnUiAsync(() => Status = message).ConfigureAwait(false);
-                return null;
+                    : "Status_ElevationDeclined"));
             }
         }
 
         var client = _agentLauncher.Client;
         if (client is null || !client.IsConnected)
-        {
-            await _dispatcher.RunOnUiAsync(() => Status = Text("Status_AgentNotConnected")).ConfigureAwait(false);
-            return null;
-        }
+            throw new RequestNotSentException(Text("Status_AgentNotConnected"));
         return client;
     }
+
+    /// <summary>
+    /// The execution ended before its request reached the agent. The message
+    /// is the status line saying why, in the window's language. It reaches
+    /// the view model of a re-selected action too, through the execution
+    /// tracker.
+    /// </summary>
+    private sealed class RequestNotSentException(string status) : Exception(status);
 
     private bool CanExecute() => !IsRunning;
 
     private string Text(string key, params object?[] arguments) => ViewModelText.Format(key, Culture, arguments);
 
     /// <summary>
-    /// Replaces each parameter's declared default with the value currently in
-    /// effect on the system, as reported by the agent. When the agent is not
-    /// reachable or the read fails, the defaults stay: they are the fallback,
-    /// not the expected path.
+    /// A newly connected agent is the first chance to read the live state
+    /// when the action was selected before the agent was up, or while it was
+    /// being restarted after a declined elevation prompt.
+    /// </summary>
+    private void OnAgentStateChanged()
+    {
+        _dispatcher.TryEnqueue(() =>
+        {
+            // A connection made for this action's own run (the elevated
+            // agent) is followed by the read at the end of that run.
+            if (!IsRunning)
+                StartLiveStateRead();
+        });
+    }
+
+    /// <summary>Starts a live-state read unless the user has moved on to another action. Runs on the UI thread.</summary>
+    private void StartLiveStateRead()
+    {
+        if (_disposed)
+            return;
+        _ = ShowLiveStateAsync(_liveStateRead.Token);
+    }
+
+    /// <summary>
+    /// Shows in each input the value currently in effect on the system, as
+    /// reported by the agent. Runs when the action is selected, when an
+    /// agent connects, and after each run of the action. When the agent is
+    /// not reachable or the read fails, the inputs keep what they show:
+    /// their defaults are the fallback, not the expected path.
     /// </summary>
     private async Task ShowLiveStateAsync(CancellationToken ct)
     {
@@ -208,28 +325,28 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
         if (client is null || !client.IsConnected)
             return;
 
-        await _dispatcher.RunOnUiAsync(() => IsReadingLiveState = true).ConfigureAwait(false);
+        // The agent answers one request at a time, so the read waits for any
+        // running execution to end: hours, for a free-space wipe. Say so,
+        // rather than leave a disabled switch and a spinner unexplained.
+        var waitingForAnotherAction = _executions.IsAnyActionRunningExcept(Item.Id)
+            ? Text("Status_WaitingForAnotherAction")
+            : null;
+
+        await _dispatcher.RunOnUiAsync(() =>
+        {
+            _liveStateReadsInFlight++;
+            IsReadingLiveState = true;
+            Status ??= waitingForAnotherAction;
+        }).ConfigureAwait(false);
         try
         {
             var liveValues = await client.ReadStateAsync(Item.Id, ct).ConfigureAwait(false);
             await _dispatcher.RunOnUiAsync(() =>
             {
-                foreach (var parameter in Parameters)
-                {
-                    if (!liveValues.TryGetValue(parameter.Id, out var liveValue) || liveValue is null)
-                        continue;
-
-                    // One input refusing its value (a drive that is no longer
-                    // mounted) must not leave the others on their defaults.
-                    try
-                    {
-                        parameter.ShowLiveValue(liveValue);
-                    }
-                    catch (Exception ex)
-                    {
-                        ShellLog.WriteException($"could not show the live value of '{Item.Id}' parameter '{parameter.Id}'", ex);
-                    }
-                }
+                // The values were read before a run of this action that has
+                // started since; the read at the end of that run replaces them.
+                if (!IsRunning)
+                    ShowValues(liveValues);
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -242,13 +359,45 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
         }
         finally
         {
-            await _dispatcher.RunOnUiAsync(() => IsReadingLiveState = false).ConfigureAwait(false);
+            await _dispatcher.RunOnUiAsync(() =>
+            {
+                _liveStateReadsInFlight--;
+                IsReadingLiveState = _liveStateReadsInFlight > 0;
+                if (waitingForAnotherAction is not null && Status == waitingForAnotherAction)
+                    Status = null;
+            }).ConfigureAwait(false);
         }
     }
 
     /// <summary>
-    /// Abandons a live-state read that has not been sent yet and releases the
-    /// interaction controller. Called by <see cref="MainViewModel"/> when the
+    /// Shows each value in its parameter's input, in place of what the input
+    /// shows, without it counting as user input. A parameter with no value
+    /// keeps what it shows. Runs on the UI thread.
+    /// </summary>
+    private void ShowValues(IReadOnlyDictionary<string, JsonNode?> values)
+    {
+        foreach (var parameter in Parameters)
+        {
+            if (!values.TryGetValue(parameter.Id, out var value) || value is null)
+                continue;
+
+            // One input refusing its value (a drive that is no longer
+            // mounted) must not leave the others on their defaults.
+            try
+            {
+                parameter.ShowLiveValue(value);
+            }
+            catch (Exception ex)
+            {
+                ShellLog.WriteException($"could not show the value of '{Item.Id}' parameter '{parameter.Id}'", ex);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Abandons a live-state read that has not been sent yet, stops reading
+    /// again on agent connections, and releases the interaction controller.
+    /// Called by <see cref="MainViewModel"/> when the
     /// user picks a different action, and at window close.
     /// </summary>
     public void Dispose()
@@ -259,6 +408,7 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
             return;
         _disposed = true;
 
+        _agentLauncher.StateChanged -= OnAgentStateChanged;
         _liveStateRead.Cancel();
         _liveStateRead.Dispose();
         (Interaction as IDisposable)?.Dispose();

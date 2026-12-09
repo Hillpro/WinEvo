@@ -24,8 +24,14 @@
   <data name="Status_Running" xml:space="preserve">
     <value>Exécution en cours…</value>
   </data>
+  <data name="Status_WaitingForAnotherAction" xml:space="preserve">
+    <value>En attente de la fin d'une autre action…</value>
+  </data>
   <data name="Status_Succeeded" xml:space="preserve">
     <value>Terminé.</value>
+  </data>
+  <data name="Status_SucceededWithFailedPart" xml:space="preserve">
+    <value>Terminé, mais tout n'a pas fonctionné. Voir le détail ci-dessous.</value>
   </data>
   <data name="Status_FailedAtStep" xml:space="preserve">
     <value>Échec à l'étape {0} sur {1}.</value>

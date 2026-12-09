@@ -16,8 +16,6 @@ namespace WinEvo.Shell.Core.Tests;
 /// </summary>
 public partial class ShellTextResourcesTests
 {
-    private static readonly CultureInfo s_french = CultureInfo.GetCultureInfo("fr");
-
     /// <summary>Keys built at run time from an enum value (<c>DriveType_Fixed</c>), so no source literal names them.</summary>
     private static readonly string[] s_keyPrefixesBuiltAtRunTime = ["DriveType_"];
 
@@ -30,13 +28,17 @@ public partial class ShellTextResourcesTests
     [Fact]
     public void View_model_text_is_translated_key_for_key()
     {
-        Assert.Equal(ViewModelStrings(CultureInfo.InvariantCulture).Keys.Order(), ViewModelStrings(s_french).Keys.Order());
+        var english = ViewModelStrings(CultureInfo.InvariantCulture).Keys.Order().ToList();
+        Assert.All(Translations(), language =>
+            Assert.Equal(english, ViewModelStrings(CultureInfo.GetCultureInfo(language)).Keys.Order()));
     }
 
     [Fact]
     public void View_model_translations_keep_the_same_placeholders()
     {
-        AssertSamePlaceholders(ViewModelStrings(CultureInfo.InvariantCulture), ViewModelStrings(s_french));
+        var english = ViewModelStrings(CultureInfo.InvariantCulture);
+        Assert.All(Translations(), language =>
+            AssertSamePlaceholders(english, ViewModelStrings(CultureInfo.GetCultureInfo(language))));
     }
 
     [Fact]
@@ -64,19 +66,22 @@ public partial class ShellTextResourcesTests
     [Fact]
     public void Window_text_is_translated_key_for_key()
     {
-        Assert.Equal(WindowStrings("en").Keys.Order(), WindowStrings("fr").Keys.Order());
+        var english = WindowStrings(WindowLanguage.Fallback).Keys.Order().ToList();
+        Assert.All(Translations(), language =>
+            Assert.Equal(english, WindowStrings(language).Keys.Order()));
     }
 
     [Fact]
     public void Window_translations_keep_the_same_placeholders()
     {
-        AssertSamePlaceholders(WindowStrings("en"), WindowStrings("fr"));
+        var english = WindowStrings(WindowLanguage.Fallback);
+        Assert.All(Translations(), language => AssertSamePlaceholders(english, WindowStrings(language)));
     }
 
     [Fact]
     public void Every_xUid_in_the_XAML_has_text()
     {
-        var elementsWithText = WindowStrings("en").Keys
+        var elementsWithText = WindowStrings(WindowLanguage.Fallback).Keys
             .Where(key => key.Contains('.'))
             .Select(key => key[..key.IndexOf('.')])
             .ToHashSet();
@@ -90,7 +95,7 @@ public partial class ShellTextResourcesTests
         var uids = XamlUids();
         var dialogKeys = KeysNamedIn(SourceFiles("src/WinEvo.Shell", "*.cs"), DialogTextCall());
 
-        var unused = WindowStrings("en").Keys.Where(key => key.Contains('.')
+        var unused = WindowStrings(WindowLanguage.Fallback).Keys.Where(key => key.Contains('.')
             ? !uids.Contains(key[..key.IndexOf('.')])
             : !dialogKeys.Contains(key));
 
@@ -100,14 +105,41 @@ public partial class ShellTextResourcesTests
     [Fact]
     public void Every_dialog_text_key_used_in_code_exists()
     {
-        var declared = WindowStrings("en").Keys.ToHashSet();
+        var declared = WindowStrings(WindowLanguage.Fallback).Keys.ToHashSet();
         var used = KeysNamedIn(SourceFiles("src/WinEvo.Shell", "*.cs"), DialogTextCall());
 
         Assert.NotEmpty(used);
         Assert.Empty(used.Except(declared));
     }
 
+    // ------------------------------------------------------------ translated languages
+
+    [Fact]
+    public void Translated_languages_are_the_window_translations()
+    {
+        var windowTranslations = Directory.GetDirectories(WindowStringsFolder())
+            .Select(Path.GetFileName);
+
+        Assert.Equal(WindowLanguage.Translated.Order(), windowTranslations.Order());
+    }
+
+    [Fact]
+    public void Every_translated_language_has_action_text()
+    {
+        // View-model text needs no such check: ViewModelStrings throws for a
+        // language that has none, in the tests above.
+        Assert.All(Translations(), language =>
+            Assert.True(File.Exists(Path.Combine(RepositoryRoot(), "src", "WinEvo.Actions", $"Strings.{language}.resx")), $"no action text in '{language}'"));
+    }
+
     // ------------------------------------------------------------ helpers
+
+    /// <summary>The translated languages other than the fallback, which each is checked against.</summary>
+    private static IEnumerable<string> Translations()
+        => WindowLanguage.Translated.Where(language => language != WindowLanguage.Fallback);
+
+    private static string WindowStringsFolder()
+        => Path.Combine(RepositoryRoot(), "src", "WinEvo.Shell", "Strings");
 
     private static Dictionary<string, string> ViewModelStrings(CultureInfo culture)
     {
@@ -118,7 +150,7 @@ public partial class ShellTextResourcesTests
 
     private static Dictionary<string, string> WindowStrings(string language)
     {
-        var path = Path.Combine(RepositoryRoot(), "src", "WinEvo.Shell", "Strings", language, "Resources.resw");
+        var path = Path.Combine(WindowStringsFolder(), language, "Resources.resw");
         return XDocument.Load(path).Root!.Elements("data")
             .ToDictionary(data => data.Attribute("name")!.Value, data => data.Element("value")!.Value);
     }

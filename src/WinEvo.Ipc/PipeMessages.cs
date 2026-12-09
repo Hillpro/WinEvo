@@ -26,8 +26,11 @@ public static class PipeProtocol
     /// <summary>
     /// Bumped on any change that an older peer would misread. Version 2:
     /// actions are addressed by id instead of shipping their manifest.
+    /// Version 3: a step can fail without stopping the action
+    /// (<see cref="StepResult.FailureTolerated"/>), and an execution whose only
+    /// failed steps were tolerated succeeds.
     /// </summary>
-    public const int Version = 2;
+    public const int Version = 3;
 }
 
 public sealed class HandshakeRequest : PipeMessage
@@ -64,7 +67,7 @@ public sealed class ReadStateRequest : PipeMessage
 
 /// <summary>
 /// Live values keyed by parameter id. A parameter that is absent has no
-/// readable state; the Shell keeps its declared default.
+/// readable state; the Shell's input keeps what it shows.
 /// </summary>
 public sealed class StateResponse : PipeMessage
 {
@@ -87,6 +90,13 @@ public sealed class StepResult
     public required bool Success { get; init; }
     public string? Message { get; init; }
     public string? Error { get; init; }
+
+    /// <summary>The step failed and the action carried on without it. Such a failure does not fail the execution.</summary>
+    public bool FailureTolerated { get; init; }
+
+    /// <summary>The step failed and the action ended on it. Derived from the two fields above, so it is never sent.</summary>
+    [JsonIgnore]
+    public bool StoppedTheAction => !Success && !FailureTolerated;
 }
 
 public sealed class ErrorResponse : PipeMessage
