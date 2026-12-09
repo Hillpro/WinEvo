@@ -4,7 +4,6 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.UI.Dispatching;
 using WinEvo.Actions.Abstractions;
-using WinEvo.Ipc;
 using WinEvo.Shell.Core.Services;
 
 namespace WinEvo.Shell.Core.ViewModels;
@@ -22,9 +21,6 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly DispatcherQueue _dispatcher;
     private readonly IConfirmationService _confirmation;
     private readonly IParameterInputFactory _parameterFactory;
-
-    /// <summary>Why the agent could not be started, shown in the footer until an agent connects. UI thread only.</summary>
-    private string? _agentStartFailure;
 
     /// <param name="catalog">
     /// Source of the action list. Only descriptors are read here; actions are
@@ -90,15 +86,11 @@ public sealed partial class MainViewModel : ObservableObject
         {
             await _dispatcher.RunOnUiAsync(() => AgentStatus = ViewModelText.Get("Agent_Starting", _culture)).ConfigureAwait(false);
             await _agentLauncher.StartAsync(elevated: false, ct).ConfigureAwait(false);
-            // StartAsync raises StateChanged, and QueueAgentStatusRefresh updates AgentStatus.
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            await _dispatcher.RunOnUiAsync(() =>
-            {
-                _agentStartFailure = ex.Message;
-                RefreshAgentStatus();
-            }).ConfigureAwait(false);
+            // Nothing to add: StartAsync records the failure in
+            // LastStartFailure and raises StateChanged, which shows it.
         }
     }
 
@@ -111,25 +103,19 @@ public sealed partial class MainViewModel : ObservableObject
     private void RefreshAgentStatus()
     {
         var handshake = _agentLauncher.LastHandshake;
-        if (handshake is not null)
-            _agentStartFailure = null;
-        AgentStatus = FormatStatus(handshake, _agentLauncher.IsElevated, _executions.RunningCount);
-    }
-
-    private string FormatStatus(HandshakeResponse? handshake, bool elevated, int runningCount)
-    {
         if (handshake is null)
         {
-            return _agentStartFailure is null
-                ? ViewModelText.Get("Agent_NotConnected", _culture)
-                : ViewModelText.Format("Agent_Error", _culture, _agentStartFailure);
+            AgentStatus = _agentLauncher.LastStartFailure is { } failure
+                ? ViewModelText.Format("Agent_Error", _culture, failure)
+                : ViewModelText.Get("Agent_NotConnected", _culture);
+            return;
         }
 
-        return ViewModelText.Format(
-            elevated ? "Agent_ConnectedElevated" : "Agent_Connected",
+        AgentStatus = ViewModelText.Format(
+            _agentLauncher.IsElevated ? "Agent_ConnectedElevated" : "Agent_Connected",
             _culture,
             handshake.AgentVersion,
-            runningCount);
+            _executions.RunningCount);
     }
 
 }

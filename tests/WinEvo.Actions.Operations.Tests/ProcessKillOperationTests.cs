@@ -31,7 +31,7 @@ public class ProcessKillOperationTests
         try
         {
             var result = await new ProcessKillOperation { Pid = process.Id }
-                .ExecuteAsync(new OperationContext(), TestContext.Current.CancellationToken);
+                .ExecuteAsync(OperationTestContext.Empty(), TestContext.Current.CancellationToken);
 
             Assert.True(result.Success, result.Error);
             Assert.True(process.HasExited);

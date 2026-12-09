@@ -95,21 +95,17 @@ public class ExecutionTrackerTests
     }
 
     [Fact]
-    public async Task An_execution_whose_start_notification_throws_is_no_longer_listed()
+    public async Task A_listener_that_throws_changes_neither_the_execution_nor_the_other_listeners()
     {
-        var notified = false;
-        _tracker.Changed += () =>
-        {
-            if (notified)
-                return;
-            notified = true;
-            throw new InvalidOperationException("subscriber failed");
-        };
+        var changesSeen = 0;
+        _tracker.Changed += () => throw new InvalidOperationException("thrown on purpose by an ExecutionTrackerTests listener");
+        _tracker.Changed += () => changesSeen++;
+        var response = Succeeded();
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => _tracker.RunAsync(LongAction, s_noParameters, requiresElevation: false, _ => Task.FromResult(Succeeded())));
+        var result = await _tracker.RunAsync(LongAction, s_noParameters, requiresElevation: false, _ => Task.FromResult(response));
 
-        Assert.Equal("subscriber failed", error.Message);
+        Assert.Same(response, result);
+        Assert.Equal(2, changesSeen);
         Assert.Equal(0, _tracker.RunningCount);
     }
 

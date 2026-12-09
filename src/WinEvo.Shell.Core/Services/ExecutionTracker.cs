@@ -11,9 +11,6 @@ namespace WinEvo.Shell.Core.Services;
 /// selected one. An execution is listed through everything it waits for
 /// before the agent answers: the elevation prompt, the agent connection, and
 /// the pipe while another execution holds it. For the user, it has started.
-/// Restarting the agent elevated would stop every execution it is running,
-/// so an execution that needs it waits for them first
-/// (<see cref="WaitForOthersBeforeElevatingAsync"/>).
 /// </summary>
 public sealed class ExecutionTracker
 {
@@ -98,15 +95,15 @@ public sealed class ExecutionTracker
     {
         while (true)
         {
-            Task[] others;
+            Task<ExecutionResponse>[] others;
             lock (_gate)
             {
                 var position = _running.IndexOf(execution);
-                others = _running
-                    .Where((other, index) => index != position
-                        && !other.Outcome.IsCompleted
-                        && !(index > position && other.RequiresElevation))
-                    .Select(other => (Task)other.Outcome)
+                var startedBefore = _running.Take(position);
+                var startedAfterWithoutElevating = _running.Skip(position + 1).Where(other => !other.RequiresElevation);
+                others = startedBefore.Concat(startedAfterWithoutElevating)
+                    .Where(other => !other.Outcome.IsCompleted)
+                    .Select(other => other.Outcome)
                     .ToArray();
             }
 
@@ -121,14 +118,33 @@ public sealed class ExecutionTracker
     {
         lock (_gate)
             _running.Add(execution);
-        Changed?.Invoke();
+        RaiseChanged();
     }
 
     private void Remove(RunningExecution execution)
     {
         lock (_gate)
             _running.Remove(execution);
-        Changed?.Invoke();
+        RaiseChanged();
+    }
+
+    /// <summary>
+    /// Calls each listener on its own: one that throws is logged, and neither
+    /// stops the others nor changes how the execution ends.
+    /// </summary>
+    private void RaiseChanged()
+    {
+        foreach (var listener in Changed?.GetInvocationList() ?? [])
+        {
+            try
+            {
+                ((Action)listener)();
+            }
+            catch (Exception ex)
+            {
+                ShellLog.WriteException("an execution tracker listener failed", ex);
+            }
+        }
     }
 }
 
