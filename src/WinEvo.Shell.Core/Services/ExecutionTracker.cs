@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using WinEvo.Ipc;
 
 namespace WinEvo.Shell.Core.Services;
@@ -35,30 +36,28 @@ public sealed class ExecutionTracker
             return _running.Any(execution => execution.ActionId != actionId);
     }
 
-    /// <summary>
-    /// How the latest running execution of <paramref name="actionId"/> will
-    /// end, as <see cref="RunAsync"/> returns it to its caller, or
-    /// <see langword="null"/> when that action is not running.
-    /// </summary>
-    public Task<ExecutionResponse?>? FindRunning(string actionId)
+    /// <summary>The latest running execution of <paramref name="actionId"/>, or <see langword="null"/> when that action is not running.</summary>
+    public RunningExecution? FindRunning(string actionId)
     {
         lock (_gate)
-            return _running.LastOrDefault(execution => execution.ActionId == actionId)?.Outcome;
+            return _running.LastOrDefault(execution => execution.ActionId == actionId);
     }
 
     /// <summary>
-    /// Lists an execution of <paramref name="actionId"/>, runs
-    /// <paramref name="execute"/>, and keeps the execution listed until it
-    /// returns or throws. <paramref name="execute"/> returns the agent's
-    /// response, or <see langword="null"/> when nothing was sent to the agent.
+    /// Lists an execution of <paramref name="actionId"/> asked to run with
+    /// <paramref name="parameterValues"/>, runs <paramref name="execute"/>,
+    /// and keeps the execution listed until it returns or throws.
     /// </summary>
-    public async Task<ExecutionResponse?> RunAsync(string actionId, Func<Task<ExecutionResponse?>> execute)
+    public async Task<ExecutionResponse> RunAsync(
+        string actionId,
+        IReadOnlyDictionary<string, JsonNode?> parameterValues,
+        Func<Task<ExecutionResponse>> execute)
     {
-        var outcome = new TaskCompletionSource<ExecutionResponse?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var execution = new RunningExecution(actionId, outcome.Task);
-        Add(execution);
+        var outcome = new TaskCompletionSource<ExecutionResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var execution = new RunningExecution(actionId, parameterValues, outcome.Task);
         try
         {
+            Add(execution);
             var response = await execute().ConfigureAwait(false);
             outcome.SetResult(response);
             return response;
@@ -95,6 +94,12 @@ public sealed class ExecutionTracker
             _running.Remove(execution);
         Changed?.Invoke();
     }
-
-    private sealed record RunningExecution(string ActionId, Task<ExecutionResponse?> Outcome);
 }
+
+/// <summary>An execution the user has asked for that has not ended.</summary>
+/// <param name="ParameterValues">The parameter values it was asked to run with.</param>
+/// <param name="Outcome">How it will end, as <see cref="ExecutionTracker.RunAsync"/> returns it to its caller.</param>
+public sealed record RunningExecution(
+    string ActionId,
+    IReadOnlyDictionary<string, JsonNode?> ParameterValues,
+    Task<ExecutionResponse> Outcome);

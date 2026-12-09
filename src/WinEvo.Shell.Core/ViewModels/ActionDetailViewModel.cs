@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.Text.Json.Nodes;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.UI.Dispatching;
@@ -56,12 +57,18 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
         _agentLauncher.StateChanged += OnAgentStateChanged;
 
         // A running execution is followed to its end, which reads the live
-        // state: reading it now would only wait behind that execution.
-        var runningOutcome = executions.FindRunning(item.Id);
-        if (runningOutcome is not null)
-            _ = FollowRunningExecutionAsync(runningOutcome);
+        // state: reading it now would only wait behind that execution. Until
+        // then, the inputs show what that execution was asked to run with.
+        var running = executions.FindRunning(item.Id);
+        if (running is not null)
+        {
+            ShowValues(running.ParameterValues);
+            _ = FollowRunningExecutionAsync(running.Outcome);
+        }
         else
+        {
             StartLiveStateRead();
+        }
     }
 
     public ActionItemViewModel Item { get; }
@@ -130,21 +137,15 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
             // connection, but not during the warning dialog above: closing the
             // window asks for confirmation in a dialog, and WinUI shows one
             // dialog at a time.
-            var response = await _executions.RunAsync(Item.Id, async () =>
+            var response = await _executions.RunAsync(Item.Id, parameterValues, async () =>
             {
                 var client = await ResolveClientAsync(ct).ConfigureAwait(false);
-                if (client is null)
-                    return null;
-
                 await _dispatcher.RunOnUiAsync(() => Status = Text("Status_Running")).ConfigureAwait(false);
                 return await client.ExecuteAsync(Item.Id, parameterValues, ct).ConfigureAwait(false);
             }).ConfigureAwait(false);
 
-            if (response is not null)
-            {
-                succeeded = response.Success;
-                await _dispatcher.RunOnUiAsync(() => ShowOutcome(response)).ConfigureAwait(false);
-            }
+            succeeded = response.Success;
+            await _dispatcher.RunOnUiAsync(() => ShowOutcome(response)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -156,7 +157,11 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
         }
     }
 
-    /// <summary>Re-reads the live state however the run ended, so inputs that mirror the system show what the run left.</summary>
+    /// <summary>
+    /// Tells the interaction controller how the run ended, then re-reads the
+    /// live state whatever the outcome, so inputs that mirror the system show
+    /// what the run left.
+    /// </summary>
     private void EndRun(bool succeeded)
     {
         IsRunning = false;
@@ -169,7 +174,7 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
     /// the user selected it again, then shows how that execution ended, so
     /// the action never looks idle while the agent is still running it.
     /// </summary>
-    private async Task FollowRunningExecutionAsync(Task<ExecutionResponse?> runningOutcome)
+    private async Task FollowRunningExecutionAsync(Task<ExecutionResponse> runningOutcome)
     {
         await _dispatcher.RunOnUiAsync(() =>
         {
@@ -181,15 +186,8 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
         try
         {
             var response = await runningOutcome.ConfigureAwait(false);
-            succeeded = response?.Success == true;
-            await _dispatcher.RunOnUiAsync(() =>
-            {
-                // No response: the execution ended before it reached the agent.
-                if (response is null)
-                    Status = null;
-                else
-                    ShowOutcome(response);
-            }).ConfigureAwait(false);
+            succeeded = response.Success;
+            await _dispatcher.RunOnUiAsync(() => ShowOutcome(response)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -224,21 +222,25 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
 
     private void ShowError(Exception ex)
     {
+        if (ex is RequestNotSentException notSent)
+        {
+            Status = notSent.Message;
+            return;
+        }
+
         Status = Text("Status_Error", ex.Message);
         ResultDetail = ex.ToString();
     }
 
     /// <summary>
     /// Returns the agent client to use for this execution, prompting for UAC
-    /// elevation when the selected action requires it. Updates <see cref="Status"/>
-    /// and returns <see langword="null"/> when the user cancels UAC or no agent
-    /// is reachable.
+    /// elevation when the selected action requires it. Throws
+    /// <see cref="RequestNotSentException"/> when the user cancels UAC or no
+    /// agent is reachable.
     /// </summary>
-    private async Task<IAgentClient?> ResolveClientAsync(CancellationToken ct)
+    private async Task<IAgentClient> ResolveClientAsync(CancellationToken ct)
     {
-        var requiresElevation = Item.RequiresElevation;
-
-        if (requiresElevation && !_agentLauncher.IsElevated)
+        if (Item.RequiresElevation && !_agentLauncher.IsElevated)
         {
             await _dispatcher.RunOnUiAsync(() => Status = Text("Status_WaitingForElevation")).ConfigureAwait(false);
             try
@@ -251,23 +253,25 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
                 // launch with the same error, so say which one we believe it
                 // was rather than blaming the user for a prompt they may never
                 // have been shown.
-                var message = Text(ex.Reason == ElevationFailureReason.DownloadMarkerPresent
+                throw new RequestNotSentException(Text(ex.Reason == ElevationFailureReason.DownloadMarkerPresent
                     ? "Status_BlockedDownload"
-                    : "Status_ElevationDeclined");
-
-                await _dispatcher.RunOnUiAsync(() => Status = message).ConfigureAwait(false);
-                return null;
+                    : "Status_ElevationDeclined"));
             }
         }
 
         var client = _agentLauncher.Client;
         if (client is null || !client.IsConnected)
-        {
-            await _dispatcher.RunOnUiAsync(() => Status = Text("Status_AgentNotConnected")).ConfigureAwait(false);
-            return null;
-        }
+            throw new RequestNotSentException(Text("Status_AgentNotConnected"));
         return client;
     }
+
+    /// <summary>
+    /// The execution ended before its request reached the agent. The message
+    /// is the status line saying why, in the window's language. It reaches
+    /// the view model of a re-selected action too, through the execution
+    /// tracker.
+    /// </summary>
+    private sealed class RequestNotSentException(string status) : Exception(status);
 
     private bool CanExecute() => !IsRunning;
 
@@ -330,25 +334,8 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
             {
                 // The values were read before a run of this action that has
                 // started since; the read at the end of that run replaces them.
-                if (IsRunning)
-                    return;
-
-                foreach (var parameter in Parameters)
-                {
-                    if (!liveValues.TryGetValue(parameter.Id, out var liveValue) || liveValue is null)
-                        continue;
-
-                    // One input refusing its value (a drive that is no longer
-                    // mounted) must not leave the others on their defaults.
-                    try
-                    {
-                        parameter.ShowLiveValue(liveValue);
-                    }
-                    catch (Exception ex)
-                    {
-                        ShellLog.WriteException($"could not show the live value of '{Item.Id}' parameter '{parameter.Id}'", ex);
-                    }
-                }
+                if (!IsRunning)
+                    ShowValues(liveValues);
             }).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -368,6 +355,31 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
                 if (waitingForAnotherAction is not null && Status == waitingForAnotherAction)
                     Status = null;
             }).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Shows each value in its parameter's input, in place of what the input
+    /// shows, without it counting as user input. A parameter with no value
+    /// keeps what it shows. Runs on the UI thread.
+    /// </summary>
+    private void ShowValues(IReadOnlyDictionary<string, JsonNode?> values)
+    {
+        foreach (var parameter in Parameters)
+        {
+            if (!values.TryGetValue(parameter.Id, out var value) || value is null)
+                continue;
+
+            // One input refusing its value (a drive that is no longer
+            // mounted) must not leave the others on their defaults.
+            try
+            {
+                parameter.ShowLiveValue(value);
+            }
+            catch (Exception ex)
+            {
+                ShellLog.WriteException($"could not show the value of '{Item.Id}' parameter '{parameter.Id}'", ex);
+            }
         }
     }
 

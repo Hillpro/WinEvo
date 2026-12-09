@@ -23,6 +23,9 @@ public sealed partial class MainViewModel : ObservableObject
     private readonly IConfirmationService _confirmation;
     private readonly IParameterInputFactory _parameterFactory;
 
+    /// <summary>Why the agent could not be started, shown in the footer until an agent connects. UI thread only.</summary>
+    private string? _agentStartFailure;
+
     /// <param name="catalog">
     /// Source of the action list. Only descriptors are read here; actions are
     /// executed by the agent, never in this process.
@@ -91,7 +94,11 @@ public sealed partial class MainViewModel : ObservableObject
         }
         catch (Exception ex)
         {
-            await _dispatcher.RunOnUiAsync(() => AgentStatus = ViewModelText.Format("Agent_Error", _culture, ex.Message)).ConfigureAwait(false);
+            await _dispatcher.RunOnUiAsync(() =>
+            {
+                _agentStartFailure = ex.Message;
+                RefreshAgentStatus();
+            }).ConfigureAwait(false);
         }
     }
 
@@ -103,13 +110,20 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void RefreshAgentStatus()
     {
-        AgentStatus = FormatStatus(_agentLauncher.LastHandshake, _agentLauncher.IsElevated, _executions.RunningCount);
+        var handshake = _agentLauncher.LastHandshake;
+        if (handshake is not null)
+            _agentStartFailure = null;
+        AgentStatus = FormatStatus(handshake, _agentLauncher.IsElevated, _executions.RunningCount);
     }
 
     private string FormatStatus(HandshakeResponse? handshake, bool elevated, int runningCount)
     {
         if (handshake is null)
-            return ViewModelText.Get("Agent_NotConnected", _culture);
+        {
+            return _agentStartFailure is null
+                ? ViewModelText.Get("Agent_NotConnected", _culture)
+                : ViewModelText.Format("Agent_Error", _culture, _agentStartFailure);
+        }
 
         return ViewModelText.Format(
             elevated ? "Agent_ConnectedElevated" : "Agent_Connected",

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using WinEvo.Actions.Abstractions;
 
 namespace WinEvo.Actions.Operations.Tests;
@@ -16,5 +17,29 @@ public class ProcessKillOperationTests
         Assert.True(result.Success);
         Assert.Equal($"killed 0 process(es) named '{name}'", result.Message);
         Assert.Empty(logLines);
+    }
+
+    [Fact]
+    public async Task Kill_by_pid_returns_once_the_process_has_exited()
+    {
+        using var process = Process.Start(new ProcessStartInfo("ping", "-n 60 127.0.0.1")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        })!;
+
+        try
+        {
+            var result = await new ProcessKillOperation { Pid = process.Id }
+                .ExecuteAsync(new OperationContext(), TestContext.Current.CancellationToken);
+
+            Assert.True(result.Success, result.Error);
+            Assert.True(process.HasExited);
+        }
+        finally
+        {
+            if (!process.HasExited)
+                process.Kill();
+        }
     }
 }

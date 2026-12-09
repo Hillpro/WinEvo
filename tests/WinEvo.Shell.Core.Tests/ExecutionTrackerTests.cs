@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using WinEvo.Ipc;
 using WinEvo.Shell.Core.Services;
 
@@ -8,12 +9,14 @@ public class ExecutionTrackerTests
     private const string LongAction = "test.long-action";
     private const string OtherAction = "test.other-action";
 
+    private static readonly Dictionary<string, JsonNode?> s_noParameters = [];
+
     private readonly ExecutionTracker _tracker = new();
 
     [Fact]
     public async Task An_execution_is_listed_until_it_ends()
     {
-        var response = new TaskCompletionSource<ExecutionResponse?>();
+        var response = new TaskCompletionSource<ExecutionResponse>();
 
         var running = Run(LongAction, response);
 
@@ -35,11 +38,11 @@ public class ExecutionTrackerTests
     {
         var countWhenStarted = -1;
 
-        await _tracker.RunAsync(LongAction, () =>
+        await _tracker.RunAsync(LongAction, s_noParameters, () =>
         {
             // Where the elevation prompt and the agent connection happen.
             countWhenStarted = _tracker.RunningCount;
-            return Task.FromResult<ExecutionResponse?>(Succeeded());
+            return Task.FromResult(Succeeded());
         });
 
         Assert.Equal(1, countWhenStarted);
@@ -49,8 +52,8 @@ public class ExecutionTrackerTests
     [Fact]
     public async Task Executions_started_while_another_runs_are_all_counted()
     {
-        var first = new TaskCompletionSource<ExecutionResponse?>();
-        var second = new TaskCompletionSource<ExecutionResponse?>();
+        var first = new TaskCompletionSource<ExecutionResponse>();
+        var second = new TaskCompletionSource<ExecutionResponse>();
 
         var firstRunning = Run(LongAction, first);
         var secondRunning = Run(OtherAction, second);
@@ -77,7 +80,7 @@ public class ExecutionTrackerTests
     {
         var countsSeen = new List<int>();
         _tracker.Changed += () => countsSeen.Add(_tracker.RunningCount);
-        var response = new TaskCompletionSource<ExecutionResponse?>();
+        var response = new TaskCompletionSource<ExecutionResponse>();
 
         var running = Run(LongAction, response);
         response.SetResult(Succeeded());
@@ -89,24 +92,28 @@ public class ExecutionTrackerTests
     }
 
     [Fact]
-    public async Task An_execution_that_was_not_sent_ends_without_a_response_for_its_caller_and_its_followers()
+    public async Task An_execution_whose_start_notification_throws_is_no_longer_listed()
     {
-        var response = new TaskCompletionSource<ExecutionResponse?>();
+        var notified = false;
+        _tracker.Changed += () =>
+        {
+            if (notified)
+                return;
+            notified = true;
+            throw new InvalidOperationException("subscriber failed");
+        };
 
-        var running = Run(LongAction, response);
-        var followed = _tracker.FindRunning(LongAction);
-        response.SetResult(null);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => _tracker.RunAsync(LongAction, s_noParameters, () => Task.FromResult(Succeeded())));
 
-        Assert.Null(await running);
-        Assert.NotNull(followed);
-        Assert.Null(await followed);
+        Assert.Equal("subscriber failed", error.Message);
         Assert.Equal(0, _tracker.RunningCount);
     }
 
     [Fact]
     public async Task An_execution_that_throws_is_no_longer_listed_and_its_caller_and_followers_get_the_error()
     {
-        var response = new TaskCompletionSource<ExecutionResponse?>();
+        var response = new TaskCompletionSource<ExecutionResponse>();
         var changes = 0;
         _tracker.Changed += () => changes++;
 
@@ -117,7 +124,7 @@ public class ExecutionTrackerTests
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => running);
         Assert.Equal("agent closed pipe", error.Message);
         Assert.NotNull(followed);
-        Assert.Same(error, await Assert.ThrowsAsync<InvalidOperationException>(() => followed));
+        Assert.Same(error, await Assert.ThrowsAsync<InvalidOperationException>(() => followed.Outcome));
         Assert.Equal(0, _tracker.RunningCount);
         Assert.Equal(2, changes);
     }
@@ -125,7 +132,7 @@ public class ExecutionTrackerTests
     [Fact]
     public async Task A_cancelled_execution_is_no_longer_listed()
     {
-        var response = new TaskCompletionSource<ExecutionResponse?>();
+        var response = new TaskCompletionSource<ExecutionResponse>();
 
         var running = Run(LongAction, response);
         response.SetCanceled(TestContext.Current.CancellationToken);
@@ -135,26 +142,28 @@ public class ExecutionTrackerTests
     }
 
     [Fact]
-    public async Task FindRunning_hands_out_the_response_the_execution_receives()
+    public async Task FindRunning_hands_out_the_parameter_values_and_the_response_of_the_execution()
     {
-        var response = new TaskCompletionSource<ExecutionResponse?>();
-        var running = Run(LongAction, response);
+        var response = new TaskCompletionSource<ExecutionResponse>();
+        var parameterValues = new Dictionary<string, JsonNode?> { ["drive"] = JsonValue.Create(@"D:\") };
+        var running = _tracker.RunAsync(LongAction, parameterValues, () => response.Task);
 
         var followed = _tracker.FindRunning(LongAction);
 
         Assert.NotNull(followed);
-        Assert.False(followed.IsCompleted);
+        Assert.Same(parameterValues, followed.ParameterValues);
+        Assert.False(followed.Outcome.IsCompleted);
         Assert.Null(_tracker.FindRunning(OtherAction));
 
         response.SetResult(Succeeded());
-        Assert.Same(await running, await followed);
+        Assert.Same(await running, await followed.Outcome);
     }
 
     [Fact]
     public async Task Two_executions_of_the_same_action_are_listed_separately()
     {
-        var first = new TaskCompletionSource<ExecutionResponse?>();
-        var second = new TaskCompletionSource<ExecutionResponse?>();
+        var first = new TaskCompletionSource<ExecutionResponse>();
+        var second = new TaskCompletionSource<ExecutionResponse>();
         var secondResponse = Succeeded();
 
         var firstRunning = Run(LongAction, first);
@@ -172,12 +181,12 @@ public class ExecutionTrackerTests
         second.SetResult(secondResponse);
         await secondRunning;
 
-        Assert.Same(secondResponse, await stillFollowed);
+        Assert.Same(secondResponse, await stillFollowed.Outcome);
         Assert.Equal(0, _tracker.RunningCount);
     }
 
-    private Task<ExecutionResponse?> Run(string actionId, TaskCompletionSource<ExecutionResponse?> response)
-        => _tracker.RunAsync(actionId, () => response.Task);
+    private Task<ExecutionResponse> Run(string actionId, TaskCompletionSource<ExecutionResponse> response)
+        => _tracker.RunAsync(actionId, s_noParameters, () => response.Task);
 
     private static ExecutionResponse Succeeded() => new() { Success = true };
 }

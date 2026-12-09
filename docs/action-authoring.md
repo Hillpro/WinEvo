@@ -26,7 +26,7 @@ A one-shot action shows its parameters and an **Execute** button. Derive from `A
 - `Descriptor`: the data described in [The descriptor](#the-descriptor), including the action's parameters and warnings.
 - `ExecuteAsync`: reads the parameter values from the `ActionExecution` it is given and runs operations through it.
 
-The example to read is [WipeFreeSpaceAction.cs](../src/WinEvo.Actions/Storage/WipeFreeSpaceAction.cs): one drive parameter, one warning, one operation.
+The example to read is [WipeFreeSpaceAction.cs](../src/WinEvo.Actions/Storage/WipeFreeSpaceAction.cs): one drive parameter, two warnings, one operation.
 
 ## A toggle action
 
@@ -119,7 +119,7 @@ Operations are the closed set of primitives the agent can perform. Actions compo
 |---|---|---|
 | `registry-set` | Writes a registry value, creating the key if needed | `RegistrySetOperation.Dword(key, name, 1)`, also `Qword`, `Sz`, `ExpandSz`, `MultiSz` |
 | `registry-delete` | Deletes a value, or a whole key when `ValueName` is omitted. Idempotent. | `new RegistryDeleteOperation { Key = ..., ValueName = ... }` |
-| `process-kill` | Kills a process by name or PID. Nothing to kill is a success. | `new ProcessKillOperation { Name = "SearchHost" }` |
+| `process-kill` | Kills a process, and the processes it started, by name or PID. By name, only in the agent's own Windows session, never another signed-in user's. Nothing to kill is a success. | `new ProcessKillOperation { Name = "SearchHost" }` |
 | `builtin-tool` | Runs a tool from `System32` by bare name | `new BuiltinToolOperation { Name = "cipher", Args = [...] }` |
 | `external-process` | Runs any executable; `%VARIABLE%` in the path is expanded | `new ExternalProcessOperation { Path = ..., Args = [...] }` |
 | `powershell` | Runs a Windows PowerShell 5.1 script | `new PowerShellOperation { Script = ... }` |

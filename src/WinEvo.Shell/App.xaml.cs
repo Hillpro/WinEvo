@@ -196,7 +196,20 @@ public partial class App : Application
             // without it the dialog fails to present and ShowAsync throws.
             XamlRoot = _window!.Content.XamlRoot,
         };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+
+        try
+        {
+            return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        }
+        catch (Exception ex)
+        {
+            // WinUI shows one ContentDialog at a time, and ShowAsync throws
+            // while another is open: an action's warning, or About. The action
+            // keeps running and the window stays open; closing it again once
+            // that dialog is answered asks the question.
+            ShellLog.WriteException("could not ask whether to stop the running action", ex);
+            return false;
+        }
     }
     
     private void OnApplicationUnhandledException(
