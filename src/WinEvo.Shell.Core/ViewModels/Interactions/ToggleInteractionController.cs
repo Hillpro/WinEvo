@@ -18,30 +18,30 @@ namespace WinEvo.Shell.Core.ViewModels.Interactions;
 /// </summary>
 public sealed class ToggleInteractionController : InteractionController, IDisposable
 {
-    private readonly BooleanParameterInputViewModel _toggleParameter;
+    private bool? _positionBeforeFlip;
 
     public ToggleInteractionController(ActionDetailViewModel detail) : base(detail)
     {
         // A toggle action's only parameter is its switch; ToggleActionDefinition
         // builds the descriptor that way.
-        _toggleParameter = detail.Parameters.OfType<BooleanParameterInputViewModel>().Single();
+        SwitchInput = detail.Parameters.OfType<BooleanParameterInputViewModel>().Single();
 
-        _toggleParameter.UserChangedValue += OnUserChangedValue;
-        _toggleParameter.PropertyChanged += OnParameterPropertyChanged;
+        SwitchInput.UserChangedValue += OnUserChangedValue;
+        SwitchInput.PropertyChanged += OnParameterPropertyChanged;
         detail.PropertyChanged += OnDetailPropertyChanged;
     }
 
     /// <summary>The switch's input: its label and description bind here.</summary>
-    public BooleanParameterInputViewModel SwitchInput => _toggleParameter;
+    public BooleanParameterInputViewModel SwitchInput { get; }
 
     /// <summary>Two-way: the ToggleSwitch's IsOn binds here.</summary>
     public bool IsOn
     {
-        get => _toggleParameter.Value;
-        set => _toggleParameter.Value = value;
+        get => SwitchInput.Value;
+        set => SwitchInput.Value = value;
     }
 
-    /// <summary>True while the initial-state read is in flight.</summary>
+    /// <summary>True while a live-state read is in flight.</summary>
     public bool IsLoadingState => Detail.IsReadingLiveState;
 
     /// <summary>True when the toggle should accept user input: not running, not loading.</summary>
@@ -50,8 +50,20 @@ public sealed class ToggleInteractionController : InteractionController, IDispos
     private void OnUserChangedValue(object? sender, EventArgs e)
     {
         if (Detail.IsRunning) return;
+        _positionBeforeFlip = !SwitchInput.Value;
         if (Detail.ExecuteCommand.CanExecute(null))
             Detail.ExecuteCommand.Execute(null);
+    }
+
+    /// <summary>
+    /// Puts the switch back where it was before the flip. Without it, the
+    /// switch would show the requested position when no agent can be asked
+    /// for the real one.
+    /// </summary>
+    public override void OnRequestNotSent()
+    {
+        if (_positionBeforeFlip is bool position)
+            SwitchInput.ShowLiveValue(position);
     }
 
     private void OnParameterPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -76,8 +88,8 @@ public sealed class ToggleInteractionController : InteractionController, IDispos
 
     public void Dispose()
     {
-        _toggleParameter.UserChangedValue -= OnUserChangedValue;
-        _toggleParameter.PropertyChanged -= OnParameterPropertyChanged;
+        SwitchInput.UserChangedValue -= OnUserChangedValue;
+        SwitchInput.PropertyChanged -= OnParameterPropertyChanged;
         Detail.PropertyChanged -= OnDetailPropertyChanged;
     }
 }

@@ -45,8 +45,8 @@ public class ExecutionOutcomeTextTests
             StepResults = [Step(succeeded: true), ToleratedFailure()],
         };
 
-        Assert.Equal("Done, but one part did not work. See the details below.", ExecutionOutcomeText.For(response, s_english));
-        Assert.Equal("Terminé, mais une partie n'a pas fonctionné. Voir le détail ci-dessous.", ExecutionOutcomeText.For(response, s_french));
+        Assert.Equal("Done, but part of it did not work. See the details below.", ExecutionOutcomeText.For(response, s_english));
+        Assert.Equal("Terminé, mais tout n'a pas fonctionné. Voir le détail ci-dessous.", ExecutionOutcomeText.For(response, s_french));
     }
 
     [Fact]

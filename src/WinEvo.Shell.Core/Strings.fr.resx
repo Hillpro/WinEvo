@@ -31,7 +31,7 @@
     <value>Terminé.</value>
   </data>
   <data name="Status_SucceededWithFailedPart" xml:space="preserve">
-    <value>Terminé, mais une partie n'a pas fonctionné. Voir le détail ci-dessous.</value>
+    <value>Terminé, mais tout n'a pas fonctionné. Voir le détail ci-dessous.</value>
   </data>
   <data name="Status_FailedAtStep" xml:space="preserve">
     <value>Échec à l'étape {0} sur {1}.</value>

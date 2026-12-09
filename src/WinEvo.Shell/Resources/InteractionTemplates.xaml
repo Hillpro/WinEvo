@@ -65,9 +65,9 @@
                             Width="20" Height="20" />
                     </StackPanel>
                     <TextBlock
+                        Style="{StaticResource ParameterDescriptionText}"
                         Text="{Binding SwitchInput.DisplayDescription}"
-                        Visibility="{Binding SwitchInput.HasDescription, Converter={StaticResource BoolToVisibility}}"
-                        Opacity="0.75" FontSize="12" TextWrapping="Wrap" />
+                        Visibility="{Binding SwitchInput.HasDescription, Converter={StaticResource BoolToVisibility}}" />
                 </StackPanel>
             </DataTemplate>
         </local:InteractionTemplateSelector.ToggleTemplate>

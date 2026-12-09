@@ -10,10 +10,14 @@ namespace WinEvo.Actions.Operations;
 /// new ProcessKillOperation { Pid = 1234 }
 /// </code>
 /// Set exactly one of <see cref="Name"/> / <see cref="Pid"/>; when both are
-/// set, <see cref="Pid"/> wins. Nothing to kill is a success.
+/// set, <see cref="Pid"/> wins. Nothing to kill is a success. A matching
+/// process that could not be killed, or is still running after
+/// <see cref="s_exitWait"/>, fails the operation.
 /// </summary>
 public sealed class ProcessKillOperation : ActionOperation
 {
+    private static readonly TimeSpan s_exitWait = TimeSpan.FromSeconds(5);
+
     public override string Id => "process-kill";
 
     public string? Name { get; init; }
@@ -26,34 +30,32 @@ public sealed class ProcessKillOperation : ActionOperation
             if (Pid is int pid)
             {
                 using var process = Process.GetProcessById(pid);
-                process.Kill(entireProcessTree: true);
-                process.WaitForExit(5_000);
-                return Task.FromResult(OperationResult.Ok($"killed pid {pid}"));
+                var failure = TryKill(process);
+                return Task.FromResult(failure is null
+                    ? OperationResult.Ok($"killed pid {pid}")
+                    : OperationResult.Fail(failure, $"could not kill pid {pid}"));
             }
 
             if (string.IsNullOrWhiteSpace(Name))
                 return Task.FromResult(OperationResult.Fail("neither 'name' nor 'pid' provided"));
 
-            var killed = 0;
             var processes = Process.GetProcessesByName(Name);
+            var failures = new List<string>();
             foreach (var process in processes)
             {
-                try
+                using (process)
                 {
-                    process.Kill(entireProcessTree: true);
-                    process.WaitForExit(5_000);
-                    killed++;
-                }
-                catch (Exception ex)
-                {
-                    context.Log($"failed to kill '{Name}' (pid {process.Id}): {ex.Message}");
-                }
-                finally
-                {
-                    process.Dispose();
+                    if (TryKill(process) is string failure)
+                        failures.Add($"pid {process.Id}: {failure}");
                 }
             }
-            return Task.FromResult(OperationResult.Ok($"killed {killed} process(es) named '{Name}'"));
+
+            var killed = processes.Length - failures.Count;
+            return Task.FromResult(failures.Count == 0
+                ? OperationResult.Ok($"killed {killed} process(es) named '{Name}'")
+                : OperationResult.Fail(
+                    string.Join("; ", failures),
+                    $"killed {killed} of {processes.Length} process(es) named '{Name}'"));
         }
         catch (ArgumentException)
         {
@@ -64,5 +66,33 @@ public sealed class ProcessKillOperation : ActionOperation
         {
             return Task.FromResult(OperationResult.Fail(ex.GetType().Name, ex.Message));
         }
+    }
+
+    /// <summary>
+    /// Kills <paramref name="process"/> and waits for it to exit. Returns why
+    /// it is still running, or <see langword="null"/> once it is gone, which
+    /// includes a process that ended on its own before it could be killed.
+    /// </summary>
+    private static string? TryKill(Process process)
+    {
+        try
+        {
+            process.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex)
+        {
+            return HasExited(process) ? null : ex.Message;
+        }
+
+        return process.WaitForExit(s_exitWait)
+            ? null
+            : $"still running {s_exitWait.TotalSeconds:0} s after it was told to stop";
+    }
+
+    /// <summary>A process this one is not allowed to query counts as still running.</summary>
+    private static bool HasExited(Process process)
+    {
+        try { return process.HasExited; }
+        catch { return false; }
     }
 }

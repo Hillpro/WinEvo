@@ -32,7 +32,7 @@ The example to read is [WipeFreeSpaceAction.cs](../src/WinEvo.Actions/Storage/Wi
 
 A toggle action is a single on/off switch over a piece of system state. It has no Execute button: flipping the switch runs it. Derive from `ToggleActionDefinition`, which adds the switch to the descriptor for you. Pass its constructor the descriptor, a `switchLabel` (shown above the switch), an optional `switchDescription` (shown under it, to explain what on and off mean) and `isOnWhenUnknown`, then override two methods:
 
-- `ReadIsOnAsync` reports where the switch stands **on this machine right now**. Return `null` when that cannot be determined; the switch then shows `isOnWhenUnknown`. Never return a guess: the switch must reflect the system, not the action's default.
+- `ReadIsOnAsync` reports where the switch stands **on this machine right now**. Return `null` when that cannot be determined; the switch then shows `isOnWhenUnknown`, including after a run, so a failed change never leaves the switch where the user put it. Never return a guess: the switch must reflect the system, not the action's default.
 - `ApplyAsync` moves the system to the requested position.
 - A toggle action declares no parameters of its own. A descriptor that does is rejected when the action is constructed.
 

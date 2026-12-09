@@ -53,9 +53,11 @@ public sealed partial class BooleanParameterInputViewModel : ParameterInputViewM
 
     public override JsonNode? ToJsonValue() => JsonValue.Create(Value);
 
-    public override void ShowLiveValue(JsonNode liveValue)
+    public override void ShowLiveValue(JsonNode liveValue) => ShowLiveValue(liveValue.GetValue<bool>());
+
+    /// <summary>Shows <paramref name="isOn"/> as the system's position, without raising <see cref="UserChangedValue"/>.</summary>
+    public void ShowLiveValue(bool isOn)
     {
-        var isOn = liveValue.GetValue<bool>();
         if (_value == isOn) return;
         _value = isOn;
         OnPropertyChanged(nameof(Value));

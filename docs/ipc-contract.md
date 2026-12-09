@@ -40,7 +40,7 @@ Any request can instead be answered by `error` (`message`). An `execute` for an 
 
 **The agent runs only the actions in its own catalog.** A request names an action; it cannot supply steps, scripts or a definition of one. The elevation requirement is read from the agent's catalog, never from the request.
 
-The protocol version is 2. Version 1 shipped the action's JSON manifest inside `execute`.
+The protocol version is 3. Version 1 shipped the action's JSON manifest inside `execute`. Version 3 added tolerated step failures: a step result carries `failureTolerated`, and an execution whose only failed steps were tolerated reports `success`.
 
 ## Handshake
 

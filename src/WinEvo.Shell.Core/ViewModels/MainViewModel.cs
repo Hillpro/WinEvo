@@ -87,7 +87,7 @@ public sealed partial class MainViewModel : ObservableObject
         {
             await _dispatcher.RunOnUiAsync(() => AgentStatus = ViewModelText.Get("Agent_Starting", _culture)).ConfigureAwait(false);
             await _agentLauncher.StartAsync(elevated: false, ct).ConfigureAwait(false);
-            // OnAgentStateChanged fires from StartAsync and updates AgentStatus.
+            // StartAsync raises StateChanged, and QueueAgentStatusRefresh updates AgentStatus.
         }
         catch (Exception ex)
         {

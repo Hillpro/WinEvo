@@ -46,26 +46,26 @@ public static class ActionExecutor
                 FailureTolerated = step.FailureTolerated,
             })
             .ToList();
+        var stoppingStep = stepResults.FindIndex(step => step.StoppedTheAction);
 
         return new ExecutionResponse
         {
             RequestId = requestId,
-            Success = crash is null && stepResults.All(s => s.Success || s.FailureTolerated),
-            Message = Summarize(stepResults, crash),
+            Success = crash is null && stoppingStep < 0,
+            Message = Summarize(stepResults, stoppingStep, crash),
             Error = crash is null ? null : crash.GetType().Name,
             StepResults = stepResults,
             Log = execution.LogLines,
         };
     }
 
-    private static string Summarize(List<StepResult> stepResults, Exception? crash)
+    private static string Summarize(List<StepResult> stepResults, int stoppingStep, Exception? crash)
     {
         if (crash is not null)
             return $"stopped after {stepResults.Count} step(s): {crash.Message}";
 
-        var stoppingFailure = stepResults.FindIndex(s => !s.Success && !s.FailureTolerated);
-        if (stoppingFailure >= 0)
-            return $"failed at step {stoppingFailure + 1} of {stepResults.Count}";
+        if (stoppingStep >= 0)
+            return $"failed at step {stoppingStep + 1} of {stepResults.Count}";
 
         var toleratedFailures = stepResults.Count(s => s.FailureTolerated);
         return toleratedFailures == 0

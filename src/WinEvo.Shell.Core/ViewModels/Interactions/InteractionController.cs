@@ -19,4 +19,12 @@ public abstract class InteractionController : ObservableObject
 
     /// <summary>The action this controller drives. Templates use it to reach Parameters, IsRunning, etc.</summary>
     public ActionDetailViewModel Detail { get; }
+
+    /// <summary>
+    /// The user's request ended before anything was sent to the agent
+    /// (declined, no agent), so the system is as it was before the request.
+    /// </summary>
+    public virtual void OnRequestNotSent()
+    {
+    }
 }

@@ -57,9 +57,9 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
 
         // A running execution is followed to its end, which reads the live
         // state: reading it now would only wait behind that execution.
-        var runningResponse = executions.FindRunning(item.Id);
-        if (runningResponse is not null)
-            _ = FollowRunningExecutionAsync(runningResponse);
+        var runningOutcome = executions.FindRunning(item.Id);
+        if (runningOutcome is not null)
+            _ = FollowRunningExecutionAsync(runningOutcome);
         else
             StartLiveStateRead();
     }
@@ -108,6 +108,7 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
         IsRunning = true;
         Status = null;
         ResultDetail = null;
+        var sentToAgent = false;
 
         try
         {
@@ -125,15 +126,23 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
                 }
             }
 
-            var client = await ResolveClientAsync(ct).ConfigureAwait(false);
-            if (client is null)
-                return;
+            // Tracked from here, through the elevation prompt and the agent
+            // connection, but not during the warning dialog above: closing the
+            // window asks for confirmation in a dialog, and WinUI shows one
+            // dialog at a time.
+            var response = await _executions.RunAsync(Item.Id, async () =>
+            {
+                var client = await ResolveClientAsync(ct).ConfigureAwait(false);
+                if (client is null)
+                    return null;
 
-            await _dispatcher.RunOnUiAsync(() => Status = Text("Status_Running")).ConfigureAwait(false);
+                sentToAgent = true;
+                await _dispatcher.RunOnUiAsync(() => Status = Text("Status_Running")).ConfigureAwait(false);
+                return await client.ExecuteAsync(Item.Id, parameterValues, ct).ConfigureAwait(false);
+            }).ConfigureAwait(false);
 
-            var response = await _executions.RunAsync(client, Item.Id, parameterValues, ct).ConfigureAwait(false);
-
-            await _dispatcher.RunOnUiAsync(() => ShowOutcome(response)).ConfigureAwait(false);
+            if (response is not null)
+                await _dispatcher.RunOnUiAsync(() => ShowOutcome(response)).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -141,15 +150,17 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
         }
         finally
         {
-            await _dispatcher.RunOnUiAsync(EndRun).ConfigureAwait(false);
+            await _dispatcher.RunOnUiAsync(() =>
+            {
+                // Nothing reached the agent, so the system is as it was before the request.
+                if (!sentToAgent)
+                    Interaction.OnRequestNotSent();
+                EndRun();
+            }).ConfigureAwait(false);
         }
     }
 
-    /// <summary>
-    /// Re-reads the live state however the run ended: when the change did
-    /// not happen (failed, declined), a switch the user flipped would
-    /// otherwise stay where they put it.
-    /// </summary>
+    /// <summary>Re-reads the live state however the run ended, so inputs that mirror the system show what the run left.</summary>
     private void EndRun()
     {
         IsRunning = false;
@@ -161,7 +172,7 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
     /// the user selected it again, then shows how that execution ended, so
     /// the action never looks idle while the agent is still running it.
     /// </summary>
-    private async Task FollowRunningExecutionAsync(Task<ExecutionResponse> runningResponse)
+    private async Task FollowRunningExecutionAsync(Task<ExecutionResponse?> runningOutcome)
     {
         await _dispatcher.RunOnUiAsync(() =>
         {
@@ -171,8 +182,15 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
 
         try
         {
-            var response = await runningResponse.ConfigureAwait(false);
-            await _dispatcher.RunOnUiAsync(() => ShowOutcome(response)).ConfigureAwait(false);
+            var response = await runningOutcome.ConfigureAwait(false);
+            await _dispatcher.RunOnUiAsync(() =>
+            {
+                // No response: the execution ended before it reached the agent.
+                if (response is null)
+                    Status = null;
+                else
+                    ShowOutcome(response);
+            }).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -195,7 +213,7 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
             detail.AppendLine(response.Message);
         foreach (var step in response.StepResults)
         {
-            var outcome = step.Success ? "OK" : step.FailureTolerated ? "WARN" : "FAIL";
+            var outcome = step.Success ? "OK" : step.StoppedTheAction ? "FAIL" : "WARN";
             detail.AppendLine($"[{outcome}] {step.Operation}"
                 + (step.Message is null ? "" : $" — {step.Message}")
                 + (step.Error is null ? "" : $" — {step.Error}"));
@@ -296,7 +314,7 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
         // The agent answers one request at a time, so the read waits for any
         // running execution to end: hours, for a free-space wipe. Say so,
         // rather than leave a disabled switch and a spinner unexplained.
-        var waitingForAnotherAction = _executions.RunningActionIds.Any(actionId => actionId != Item.Id)
+        var waitingForAnotherAction = _executions.IsAnyActionRunningExcept(Item.Id)
             ? Text("Status_WaitingForAnotherAction")
             : null;
 

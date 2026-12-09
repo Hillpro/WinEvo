@@ -64,14 +64,16 @@ public class ToggleActionDefinitionTests
         Assert.Equal(currentlyOn, state[ToggleActionDefinition.IsOnParameterId]);
     }
 
-    [Fact]
-    public async Task ReadState_is_empty_when_the_position_is_unknown()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReadState_reports_the_unknown_position_when_the_live_one_cannot_be_read(bool isOnWhenUnknown)
     {
-        var action = new FakeToggle(currentlyOn: null);
+        var action = new FakeToggle(currentlyOn: null, isOnWhenUnknown);
 
         var state = await action.ReadStateAsync(TestContext.Current.CancellationToken);
 
-        Assert.Empty(state);
+        Assert.Equal(isOnWhenUnknown, state[ToggleActionDefinition.IsOnParameterId]);
     }
 
     private sealed class FakeToggle(bool? currentlyOn, bool isOnWhenUnknown = false, ActionDescriptor? descriptor = null)
