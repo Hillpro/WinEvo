@@ -97,7 +97,7 @@ A `Required` parameter with no value and no default stops the action before it s
 
 ### Showing the current state
 
-When an input mirrors something on the system, override `ReadStateAsync` and return the live value keyed by parameter id. The Shell calls it when the action is selected and displays that value in place of the default. A parameter you leave out keeps its default. `ToggleActionDefinition` does this for its switch through `ReadIsOnAsync`.
+When an input mirrors something on the system, override `ReadStateAsync` and return the live value keyed by parameter id. The Shell calls it when the action is selected, when the agent connects, and after each run of the action, and displays that value in place of the default. A parameter you leave out keeps its default. `ToggleActionDefinition` does this for its switch through `ReadIsOnAsync`.
 
 ## Running operations
 

@@ -6,10 +6,11 @@ namespace WinEvo.Shell.Core.ViewModels.Interactions;
 /// <summary>
 /// Stateful on/off mode. Binds a <c>ToggleSwitch</c> to the action's single
 /// boolean parameter and fires <see cref="ActionDetailViewModel.ExecuteCommand"/>
-/// whenever the user flips it. The switch's initial position is the live
-/// system state, which <see cref="ActionDetailViewModel"/> reads from the
-/// agent; the controller keeps the switch disabled until that read is over
-/// and while the action runs.
+/// whenever the user flips it. The switch's position is the live system
+/// state, which <see cref="ActionDetailViewModel"/> reads from the agent when
+/// the action is selected, when an agent connects and after each run; the
+/// controller keeps the switch disabled while a read is in flight and while
+/// the action runs.
 /// Subscribes to <see cref="BooleanParameterInputViewModel.UserChangedValue"/>
 /// (not generic <c>PropertyChanged</c>) so showing the live state does NOT
 /// trigger an execute — the event is raised only when the public setter is

@@ -25,6 +25,7 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
     private readonly DispatcherQueue _dispatcher;
     private readonly IConfirmationService _confirmation;
     private readonly CancellationTokenSource _liveStateRead = new();
+    private int _liveStateReadsInFlight; // UI thread only
     private bool _disposed;
 
     public ActionDetailViewModel(
@@ -52,11 +53,15 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
             _ => new ButtonInteractionController(this),
         };
 
+        _agentLauncher.StateChanged += OnAgentStateChanged;
+
+        // A running execution is followed to its end, which reads the live
+        // state: reading it now would only wait behind that execution.
         var runningResponse = executions.FindRunning(item.Id);
         if (runningResponse is not null)
             _ = FollowRunningExecutionAsync(runningResponse);
-
-        _ = ShowLiveStateAsync(_liveStateRead.Token);
+        else
+            StartLiveStateRead();
     }
 
     public ActionItemViewModel Item { get; }
@@ -95,6 +100,11 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
             return;
         }
 
+        // Taken when the user asks, before any wait: a live-state read
+        // finishing during the confirmation or the elevation prompt must not
+        // change what is sent.
+        var parameterValues = Parameters.ToDictionary(p => p.Id, p => p.ToJsonValue());
+
         IsRunning = true;
         Status = null;
         ResultDetail = null;
@@ -121,9 +131,7 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
 
             await _dispatcher.RunOnUiAsync(() => Status = Text("Status_Running")).ConfigureAwait(false);
 
-            var paramDict = Parameters.ToDictionary(p => p.Id, p => p.ToJsonValue());
-
-            var response = await _executions.RunAsync(client, Item.Id, paramDict, ct).ConfigureAwait(false);
+            var response = await _executions.RunAsync(client, Item.Id, parameterValues, ct).ConfigureAwait(false);
 
             await _dispatcher.RunOnUiAsync(() => ShowOutcome(response)).ConfigureAwait(false);
         }
@@ -133,8 +141,19 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
         }
         finally
         {
-            await _dispatcher.RunOnUiAsync(() => IsRunning = false).ConfigureAwait(false);
+            await _dispatcher.RunOnUiAsync(EndRun).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Re-reads the live state however the run ended: when the change did
+    /// not happen (failed, declined), a switch the user flipped would
+    /// otherwise stay where they put it.
+    /// </summary>
+    private void EndRun()
+    {
+        IsRunning = false;
+        StartLiveStateRead();
     }
 
     /// <summary>
@@ -161,7 +180,7 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
         }
         finally
         {
-            await _dispatcher.RunOnUiAsync(() => IsRunning = false).ConfigureAwait(false);
+            await _dispatcher.RunOnUiAsync(EndRun).ConfigureAwait(false);
         }
     }
 
@@ -238,10 +257,35 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
     private string Text(string key, params object?[] arguments) => ViewModelText.Format(key, Culture, arguments);
 
     /// <summary>
-    /// Replaces each parameter's declared default with the value currently in
-    /// effect on the system, as reported by the agent. When the agent is not
-    /// reachable or the read fails, the defaults stay: they are the fallback,
-    /// not the expected path.
+    /// A newly connected agent is the first chance to read the live state
+    /// when the action was selected before the agent was up, or while it was
+    /// being restarted after a declined elevation prompt.
+    /// </summary>
+    private void OnAgentStateChanged()
+    {
+        _dispatcher.TryEnqueue(() =>
+        {
+            // A connection made for this action's own run (the elevated
+            // agent) is followed by the read at the end of that run.
+            if (!IsRunning)
+                StartLiveStateRead();
+        });
+    }
+
+    /// <summary>Starts a live-state read unless the user has moved on to another action. Runs on the UI thread.</summary>
+    private void StartLiveStateRead()
+    {
+        if (_disposed)
+            return;
+        _ = ShowLiveStateAsync(_liveStateRead.Token);
+    }
+
+    /// <summary>
+    /// Shows in each input the value currently in effect on the system, as
+    /// reported by the agent. Runs when the action is selected, when an
+    /// agent connects, and after each run of the action. When the agent is
+    /// not reachable or the read fails, the inputs keep what they show:
+    /// their defaults are the fallback, not the expected path.
     /// </summary>
     private async Task ShowLiveStateAsync(CancellationToken ct)
     {
@@ -258,6 +302,7 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
 
         await _dispatcher.RunOnUiAsync(() =>
         {
+            _liveStateReadsInFlight++;
             IsReadingLiveState = true;
             Status ??= waitingForAnotherAction;
         }).ConfigureAwait(false);
@@ -266,6 +311,11 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
             var liveValues = await client.ReadStateAsync(Item.Id, ct).ConfigureAwait(false);
             await _dispatcher.RunOnUiAsync(() =>
             {
+                // The values were read before a run of this action that has
+                // started since; the read at the end of that run replaces them.
+                if (IsRunning)
+                    return;
+
                 foreach (var parameter in Parameters)
                 {
                     if (!liveValues.TryGetValue(parameter.Id, out var liveValue) || liveValue is null)
@@ -296,7 +346,8 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
         {
             await _dispatcher.RunOnUiAsync(() =>
             {
-                IsReadingLiveState = false;
+                _liveStateReadsInFlight--;
+                IsReadingLiveState = _liveStateReadsInFlight > 0;
                 if (waitingForAnotherAction is not null && Status == waitingForAnotherAction)
                     Status = null;
             }).ConfigureAwait(false);
@@ -304,8 +355,9 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
     }
 
     /// <summary>
-    /// Abandons a live-state read that has not been sent yet and releases the
-    /// interaction controller. Called by <see cref="MainViewModel"/> when the
+    /// Abandons a live-state read that has not been sent yet, stops reading
+    /// again on agent connections, and releases the interaction controller.
+    /// Called by <see cref="MainViewModel"/> when the
     /// user picks a different action, and at window close.
     /// </summary>
     public void Dispose()
@@ -316,6 +368,7 @@ public sealed partial class ActionDetailViewModel : ObservableObject, IDisposabl
             return;
         _disposed = true;
 
+        _agentLauncher.StateChanged -= OnAgentStateChanged;
         _liveStateRead.Cancel();
         _liveStateRead.Dispose();
         (Interaction as IDisposable)?.Dispose();
